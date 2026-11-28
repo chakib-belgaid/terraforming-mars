@@ -1,0 +1,51 @@
+"""Self-play and advantage-weighted training on a tiny untrained model."""
+
+import shutil
+
+import numpy as np
+import pytest
+
+from tmbot.cards import CardTable
+from tmbot.dataset import DecisionDataset, build, samples
+from tmbot.model import ModelConfig, PolicyValueNet, save
+from tmbot.selfplay import play
+from tmbot.train import awr_weights, train
+
+pytestmark = pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
+
+
+@pytest.fixture(scope="module")
+def tiny_model(tmp_path_factory):
+    root = tmp_path_factory.mktemp("tiny")
+    cards = CardTable.export(root / "cards.json")
+    model = PolicyValueNet(ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=16, hidden=32),
+                           cards.features)
+    save(model, root / "cards.json", root / "model")
+    return root / "model"
+
+
+def test_selfplay_logs_advantages_and_trains(tiny_model, tmp_path):
+    logs = [tmp_path / "self.jsonl.gz", tmp_path / "heuristic.jsonl.gz"]
+    assert play(tiny_model, 2, 7_000_000, "self", logs[0]) == 2
+    assert play(tiny_model, 2, 7_000_010, "heuristic", logs[1]) == 2
+
+    rows = list(samples(logs))
+    advantages = np.array([outcome["advantage"] for _, _, outcome in rows])
+    assert len(rows) > 100
+    assert (advantages != 0).any()
+    assert ((advantages >= -1) & (advantages <= 1)).all()
+
+    shards = tmp_path / "shards"
+    build(logs, shards, CardTable.load(tiny_model / "cards.json"), shard_size=200)
+    shutil.copy(tiny_model / "cards.json", shards / "cards.json")
+    assert "advantage" in DecisionDataset(sorted(shards.glob("shard-*.npz"))).arrays
+    metrics = train(shards, tmp_path / "next", epochs=1, batch_size=32, init=tiny_model, awr_beta=0.5, log_every=10_000)
+    assert metrics["accuracy"] > 0
+    assert (tmp_path / "next" / "model.safetensors").exists()
+
+
+def test_awr_weights():
+    assert awr_weights(np.zeros(3), None) is None
+    weights = awr_weights(np.array([-1.0, 0.0, 1.0, 5.0]), 0.5)
+    np.testing.assert_allclose(weights[:3], np.exp([-2.0, 0.0, 2.0]), rtol=1e-5)
+    assert weights[3] == 20.0

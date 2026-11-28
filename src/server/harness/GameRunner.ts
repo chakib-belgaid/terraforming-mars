@@ -11,7 +11,7 @@ import {Phase} from '@/common/Phase';
 import {toName} from '@/common/utils/utils';
 import {ChoiceLimits, DEFAULT_LIMITS, decide} from './Choices';
 import {Decision, IPolicy, seededRandom} from './Policy';
-import {observe} from './Observation';
+import {describeSpaces, observe} from './Observation';
 
 /** Settings for one harness game. */
 export type HarnessGameConfig = {
@@ -181,6 +181,7 @@ export async function runGame(
           prompt,
           choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
           observation: config.observe === 'full' ? Server.getPlayerModel(player) : config.observe ? observe(game, player) : undefined,
+          spaces: config.observe === true ? describeSpaces(game, player, choices.map((choice) => choice.response)) : undefined,
         };
         const choice = await policies[seat].choose(decision, {game, player, input: part, choices});
         onDecision?.(decision, choice);

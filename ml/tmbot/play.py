@@ -15,7 +15,7 @@ from typing import Any, Mapping
 import mlx.core as mx
 import numpy as np
 
-from tmbot.encode import ChoiceEncoder, StateEncoder, prompt_id
+from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
 from tmbot.harness import Harness
 from tmbot.model import PolicyValueNet, load, to_mx
 
@@ -35,7 +35,7 @@ class ModelPolicy:
 
     def logits(self, decision: Mapping[str, Any]) -> np.ndarray:
         state = self.states.encode(decision["observation"])
-        choices = self.choices.encode(decision["choices"])
+        choices = self.choices.encode(decision["choices"], decision_context(decision))
         batch = {f"state_{k}": v[None] for k, v in state.items()}
         batch.update({f"choice_{k}": v[None] for k, v in choices.items()})
         batch["prompt"] = np.asarray([prompt_id(decision["prompt"])], dtype=np.int32)
@@ -80,8 +80,9 @@ def main() -> None:
     parser.add_argument("--games", type=int, default=100, help="seeds to play; each is played from both seats")
     parser.add_argument("--opponent", default="heuristic")
     parser.add_argument("--expansions", default="corpera")
+    parser.add_argument("--seed", type=int, default=EVAL_SEED, help="first evaluation seed")
     args = parser.parse_args()
-    metrics = evaluate(args.model, args.games, args.opponent, args.expansions)
+    metrics = evaluate(args.model, args.games, args.opponent, args.expansions, args.seed)
     print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
 
 

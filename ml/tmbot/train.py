@@ -27,8 +27,13 @@ MARGIN_WEIGHT = 0.25
 
 
 def losses(model: PolicyValueNet, batch: Mapping[str, mx.array]) -> tuple[mx.array, mx.array, mx.array]:
+    """Policy, win and margin losses. The policy loss is weighted by `batch["weight"]` when present."""
     logits, value = model(batch)
-    policy = nn.losses.cross_entropy(logits, batch["target"]).mean()
+    policy = nn.losses.cross_entropy(logits, batch["target"])
+    if "weight" in batch:
+        policy = (policy * batch["weight"]).sum() / mx.maximum(batch["weight"].sum(), 1e-6)
+    else:
+        policy = policy.mean()
     won = nn.losses.binary_cross_entropy(value[:, 0], batch["won"], with_logits=True).mean()
     margin = nn.losses.mse_loss(value[:, 1], batch["margin"] / 20)
     return policy, won, margin
@@ -37,6 +42,16 @@ def losses(model: PolicyValueNet, batch: Mapping[str, mx.array]) -> tuple[mx.arr
 def total_loss(model: PolicyValueNet, batch: Mapping[str, mx.array]) -> mx.array:
     policy, won, margin = losses(model, batch)
     return policy + VALUE_WEIGHT * won + MARGIN_WEIGHT * margin
+
+
+MAX_WEIGHT = 20.0
+
+
+def awr_weights(advantage: np.ndarray, beta: float | None) -> np.ndarray | None:
+    """Advantage-weighted regression weights `exp(advantage / beta)`, capped; None for plain imitation."""
+    if beta is None:
+        return None
+    return np.minimum(np.exp(advantage / beta), MAX_WEIGHT).astype(np.float32)
 
 
 def evaluate(model: PolicyValueNet, data: DecisionDataset, batch_size: int = 512) -> dict[str, float]:
@@ -78,7 +93,14 @@ def train(
     hidden: int = 256,
     seed: int = 0,
     log_every: int = 200,
+    init: Path | None = None,
+    awr_beta: float | None = None,
 ) -> dict[str, float]:
+    """Trains a model on the shards in `shard_dir` and saves it to `out_dir` after each epoch.
+
+    `init` starts from a saved model instead of random weights. `awr_beta` switches the policy
+    loss from imitation to advantage-weighted regression on the shards' `advantage`.
+    """
     shard_dir = Path(shard_dir)
     shards = sorted(shard_dir.glob("shard-*.npz"))
     held_out = max(1, round(len(shards) * validation)) if len(shards) > 1 else 0
@@ -88,8 +110,13 @@ def train(
 
     mx.random.seed(seed)
     rng = np.random.default_rng(seed)
-    config = ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=dim, hidden=hidden)
+    if init is not None:
+        config = ModelConfig.load(Path(init) / "config.json")
+    else:
+        config = ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=dim, hidden=hidden)
     model = PolicyValueNet(config, cards.features)
+    if init is not None:
+        model.load_weights(str(Path(init) / "model.safetensors"))
     mx.eval(model.parameters())
     steps = epochs * (len(train_data) // batch_size)
     schedule = optim.cosine_decay(learning_rate, max(steps, 1), learning_rate * 0.05)
@@ -104,7 +131,11 @@ def train(
         order = rng.permutation(len(train_data))
         running = 0.0
         for start in range(0, len(order) - batch_size + 1, batch_size):
-            batch = to_mx(train_data.batch(order[start:start + batch_size]))
+            raw = train_data.batch(order[start:start + batch_size])
+            weights = awr_weights(raw.get("advantage", np.zeros(len(raw["target"]))), awr_beta)
+            if weights is not None:
+                raw["weight"] = weights
+            batch = to_mx(raw)
             loss, grads = step_fn(model, batch)
             optimizer.update(model, grads)
             mx.eval(model.parameters(), optimizer.state, loss)
@@ -128,8 +159,11 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--dim", type=int, default=128)
     parser.add_argument("--hidden", type=int, default=256)
+    parser.add_argument("--init", type=Path, help="start from this saved model")
+    parser.add_argument("--awr-beta", type=float, help="train by advantage-weighted regression with this temperature")
     args = parser.parse_args()
-    train(args.shards, args.out, args.epochs, args.batch_size, args.lr, dim=args.dim, hidden=args.hidden)
+    train(args.shards, args.out, args.epochs, args.batch_size, args.lr, dim=args.dim, hidden=args.hidden,
+          init=args.init, awr_beta=args.awr_beta)
 
 
 if __name__ == "__main__":

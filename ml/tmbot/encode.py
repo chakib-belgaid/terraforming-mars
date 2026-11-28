@@ -178,7 +178,29 @@ class StateEncoder:
         }
 
 
-CHOICE_FEATURES = len(PAYMENT_KEYS) + 4 + len(INPUT_TYPES) + len(UNITS)
+SPACE_TYPES = ("land", "ocean", "colony", "cove")
+SPACE_BONUSES = ("TITANIUM", "STEEL", "PLANT", "DRAW_CARD", "HEAT", "OCEAN")
+ADJACENCY = ("ocean", "greenery", "city", "otherTile", "mine", "opponents", "emptyLand")
+
+# Layout of a choice's numeric row, in order.
+_PAYMENT = 0
+_SCALARS = _PAYMENT + len(PAYMENT_KEYS)  # amount, cards named, deferred, nesting
+_TYPE = _SCALARS + 4
+_UNITS = _TYPE + len(INPUT_TYPES)
+_TARGET = _UNITS + len(UNITS)  # seat of a targeted player relative to the decider, then neutral
+_SPACE_TYPE = _TARGET + MAX_PLAYERS + 1
+_SPACE_BONUS = _SPACE_TYPE + len(SPACE_TYPES) + 1
+_ADJACENCY = _SPACE_BONUS + len(SPACE_BONUSES) + 1
+CHOICE_FEATURES = _ADJACENCY + len(ADJACENCY)
+
+
+def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """What choice encoding needs from a decision besides the choices: seat order and space facts."""
+    observation = decision.get("observation") or {}
+    return {
+        "colors": [p["color"] for p in observation.get("players", [])],
+        "spaces": decision.get("spaces") or {},
+    }
 
 
 def _leaf(response: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
@@ -221,7 +243,10 @@ class ChoiceEncoder:
     def __init__(self, cards: CardTable) -> None:
         self.cards = cards
 
-    def encode(self, choices: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
+    def encode(self, choices: Sequence[Mapping[str, Any]], context: Mapping[str, Any] | None = None) -> dict[str, np.ndarray]:
+        """Encodes `choices`; `context` (see `decision_context`) adds targeted players and space facts."""
+        colors = list((context or {}).get("colors", []))
+        spaces = (context or {}).get("spaces", {})
         n = len(choices)
         kind = np.zeros(n, dtype=np.int16)
         cards = np.zeros((n, MAX_CHOICE_CARDS), dtype=np.int16)
@@ -247,18 +272,35 @@ class ChoiceEncoder:
                     row[len(PAYMENT_KEYS)] += part["amount"] / 20
                 if kind_of == "space" and space[i] == 0:
                     space[i] = space_index(part["spaceId"])
+                    self._space_facts(row, spaces.get(part["spaceId"]))
                 if kind_of in ("resources", "productionToLose"):
                     for j, unit in enumerate(UNITS):
-                        row[len(PAYMENT_KEYS) + 4 + len(INPUT_TYPES) + j] += part["units"][unit] / 5
+                        row[_UNITS + j] += part["units"][unit] / 5
+                if kind_of in ("player", "delegate"):
+                    target = part["player"]
+                    seat = MAX_PLAYERS if target == "NEUTRAL" else colors.index(target) if target in colors else None
+                    if seat is not None:
+                        row[_TARGET + min(seat, MAX_PLAYERS)] = 1.0
             for j, name in enumerate(names[:MAX_CHOICE_CARDS]):
                 cards[i, j] = self.cards.id(name)
-            base = len(PAYMENT_KEYS)
-            row[base + 1] = len(names) / 10
-            row[base + 2] = 1.0 if response is None else 0.0
-            row[base + 3] = len(_walk(response)) / 10
+            row[_SCALARS + 1] = len(names) / 10
+            row[_SCALARS + 2] = 1.0 if response is None else 0.0
+            row[_SCALARS + 3] = len(_walk(response)) / 10
             if leaf_type in INPUT_TYPES:
-                row[base + 4 + INPUT_TYPES.index(leaf_type)] = 1.0
+                row[_TYPE + INPUT_TYPES.index(leaf_type)] = 1.0
         return {"kind": kind, "cards": cards, "space": space, "numeric": numeric}
+
+    @staticmethod
+    def _space_facts(row: np.ndarray, facts: Mapping[str, Any] | None) -> None:
+        if facts is None:
+            return
+        kind = facts["type"]
+        row[_SPACE_TYPE + (SPACE_TYPES.index(kind) if kind in SPACE_TYPES else len(SPACE_TYPES))] = 1.0
+        for bonus in facts["bonus"]:
+            j = SPACE_BONUSES.index(bonus) if bonus in SPACE_BONUSES else len(SPACE_BONUSES)
+            row[_SPACE_BONUS + j] += 0.5
+        for j, key in enumerate(ADJACENCY):
+            row[_ADJACENCY + j] = facts["adjacent"][key] / 6
 
 
 def prompt_id(prompt: str) -> int:

@@ -80,6 +80,24 @@ def test_choices_name_cards_payments_and_spaces():
     assert len(set(encoded["kind"].tolist())) == 4
 
 
+def test_choices_carry_targets_and_space_facts():
+    from tmbot.encode import _ADJACENCY, _SPACE_BONUS, _TARGET, MAX_PLAYERS
+    choices = [
+        {"label": "player blue", "response": {"type": "player", "player": "blue"}},
+        {"label": "delegate NEUTRAL", "response": {"type": "delegate", "player": "NEUTRAL"}},
+        {"label": "space 05", "response": {"type": "space", "spaceId": "05"}},
+    ]
+    context = {"colors": ["red", "blue"], "spaces": {"05": {
+        "type": "land", "bonus": ["STEEL", "STEEL"],
+        "adjacent": {"ocean": 2, "greenery": 0, "city": 0, "otherTile": 0, "mine": 1, "opponents": 0, "emptyLand": 3}}}}
+    numeric = ChoiceEncoder(TABLE).encode(choices, context)["numeric"]
+
+    assert numeric[0, _TARGET + 1] == 1  # the first opponent
+    assert numeric[1, _TARGET + MAX_PLAYERS] == 1
+    assert numeric[2, _SPACE_BONUS + 1] == 1.0  # two steel bonuses
+    assert numeric[2, _ADJACENCY] == 2 / 6
+
+
 def test_skeleton_drops_specifics():
     a = choice_skeleton("Play project card > Asteroid [megacredits:14]", {"type": "or", "response": {"type": "projectCard"}})
     b = choice_skeleton("Play project card > Comet [megacredits:21]", {"type": "or", "response": {"type": "projectCard"}})

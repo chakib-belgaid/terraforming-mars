@@ -19,9 +19,10 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 import numpy as np
 
 from tmbot.cards import CardTable
-from tmbot.encode import ChoiceEncoder, StateEncoder, prompt_id
+from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
 
 MAX_CHOICES = 256
+OUTCOME_KEYS = ("won", "margin", "vp", "advantage")
 
 
 def read_log(path: Path) -> Iterator[dict[str, Any]]:
@@ -51,23 +52,27 @@ def outcomes(result: Mapping[str, Any]) -> dict[str, dict[str, float]]:
 def samples(paths: Iterable[Path]) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
     """Yields `(decision, choice, outcome)` for every decision of every finished game in `paths`.
 
-    Decisions of abandoned games, and decisions logged without an observation, are skipped.
+    `outcome["advantage"]` is the win share minus the model's own win estimate when the log
+    recorded one (self-play logs), and 0 otherwise. Decisions of abandoned games, and decisions
+    logged without an observation, are skipped.
     """
     for path in paths:
-        pending: dict[str, list[tuple[Mapping[str, Any], int]]] = defaultdict(list)
+        pending: dict[str, list[tuple[Mapping[str, Any], int, float | None]]] = defaultdict(list)
         for record in read_log(path):
             if record["type"] == "decision":
                 decision = record["decision"]
-                pending[decision["gameId"]].append((decision, record["choice"]))
+                pending[decision["gameId"]].append((decision, record["choice"], record.get("value")))
             elif record["type"] == "result":
                 result = record["result"]
                 decisions = pending.pop(result["gameId"], [])
                 if not result["finished"]:
                     continue
                 by_color = outcomes(result)
-                for decision, choice in decisions:
+                for decision, choice, value in decisions:
                     if decision.get("observation") is not None:
-                        yield decision, choice, by_color[decision["color"]]
+                        outcome = dict(by_color[decision["color"]])
+                        outcome["advantage"] = 0.0 if value is None else outcome["won"] - value
+                        yield decision, choice, outcome
 
 
 class ShardWriter:
@@ -96,13 +101,13 @@ class ShardWriter:
             return
         for key, value in self.states.encode(decision["observation"]).items():
             self._state[key].append(value)
-        for key, value in self.choices.encode(choices).items():
+        for key, value in self.choices.encode(choices, decision_context(decision)).items():
             self._choice[key].append(value)
         self._counts.append(len(choices))
         self._meta["target"].append(choice)
         self._meta["prompt"].append(prompt_id(decision["prompt"]))
-        for key in ("won", "margin", "vp"):
-            self._meta[key].append(outcome[key])
+        for key in OUTCOME_KEYS:
+            self._meta[key].append(outcome.get(key, 0.0))
         if len(self._counts) >= self.shard_size:
             self.flush()
 
@@ -117,7 +122,7 @@ class ShardWriter:
         arrays["choice_offsets"] = np.concatenate([[0], np.cumsum(self._counts)]).astype(np.int64)
         arrays["target"] = np.asarray(self._meta["target"], dtype=np.int16)
         arrays["prompt"] = np.asarray(self._meta["prompt"], dtype=np.int16)
-        for key in ("won", "margin", "vp"):
+        for key in OUTCOME_KEYS:
             arrays[key] = np.asarray(self._meta[key], dtype=np.float32)
         path = self.out_dir / f"shard-{len(self.paths):05d}.npz"
         np.savez_compressed(path, **arrays)
@@ -160,8 +165,9 @@ class DecisionDataset:
         """
         indices = np.asarray(indices)
         out = {key: value[indices] for key, value in self.arrays.items() if key.startswith("state_")}
-        for key in ("target", "prompt", "won", "margin", "vp"):
-            out[key] = self.arrays[key][indices]
+        for key in ("target", "prompt", *OUTCOME_KEYS):
+            if key in self.arrays:
+                out[key] = self.arrays[key][indices]
         counts = self.offsets[indices + 1] - self.offsets[indices]
         width = int(counts.max())
         for key, value in self.arrays.items():

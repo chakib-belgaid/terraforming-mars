@@ -36,6 +36,8 @@ export type Decision = {
   choices: ReadonlyArray<ChoiceView>;
   /** The game as this player sees it: an `Observation`, or the web client's full view. Only set when observation is on. */
   observation?: unknown;
+  /** Facts about each space the choices name, keyed by space id. Only set with the compact observation. */
+  spaces?: Record<string, unknown>;
 };
 
 /** Engine objects behind a decision, for policies that run in the same process. */

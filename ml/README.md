@@ -70,6 +70,33 @@ First run (4,000 heuristic games with jitter, 1.14M decisions, 4 epochs, about 1
 | Against random, 400 games | won 100%, +61 VP |
 | Against the heuristic, 400 games | won 25.8%, -14 VP |
 
-Most disagreements are in the action menu ("Take your first/next action": 65-68% agreement,
-63% of decisions). Choices that target a player carry no player identity, so those decisions
-are at chance, and spaces carry no bonus or adjacency information.
+Most disagreements were in the action menu ("Take your first/next action": 65-68% agreement,
+63% of decisions). Choices now also carry the targeted player's seat and the facts of the space
+they name (bonuses, neighbors). That raised agreement to 71.5% (imitation v2) but not the win
+rate: copying the heuristic caps the model below it.
+
+## Improve by self-play
+
+```bash
+uv run python -m tmbot.rl --init models/imitation-v2 --out runs/awr-1 --iterations 6 --games 3000
+```
+
+Each iteration the model plays 3,000 games, sampling its moves, against itself, the heuristic and
+the jittered heuristic (`tmbot.selfplay`, on the CPU: faster than the GPU for batch-1 inference
+across 9 workers). It is then fine-tuned by advantage-weighted regression: each move's weight is
+`exp((won - predicted win) / beta)`, so moves that beat the model's own expectation count more.
+An iteration takes about 10 minutes on an M5.
+
+| Iteration | Win rate vs heuristic | VP margin |
+| --- | --- | --- |
+| 0 (imitation v2) | 24.0% | -14.9 |
+| 1 | 30.5% | -9.9 |
+| 2 | 35.0% | -6.3 |
+| 3 | 37.0% | -5.0 |
+| 4 | 40.0% | -5.3 |
+| 5 | 39.8% | -4.1 |
+| 6 | 42.0% | -2.7 |
+
+Each row is 200 games: 100 evaluation seeds, each played from both seats. On 1,000 fresh games
+(seeds from 3,000,000), imitation v2 wins 23.5% (-14.9 VP) and iteration 6 wins 43.2% (-3.4 VP)
+against the heuristic, and 100% (+73 VP) against random.

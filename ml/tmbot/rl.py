@@ -1,0 +1,109 @@
+"""Improves a model by self-play with advantage-weighted regression (AWR).
+
+    python -m tmbot.rl --init models/imitation-v2 --out runs/awr --iterations 5
+
+Each iteration:
+1. The current model plays `--games` games, sampling its moves, split across worker processes
+   and opponents (itself, the heuristic, the jittered heuristic). Every model decision is logged
+   with the model's own win estimate.
+2. The logs become shards whose `advantage` is the game's win share minus that estimate.
+3. The model is fine-tuned on them: moves that did better than expected get more weight.
+4. The new model plays the heuristic greedily from both seats, and the result is recorded.
+
+Seeds never repeat across iterations, and stay below the evaluation seeds.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from tmbot.cards import CardTable
+from tmbot.dataset import build
+from tmbot.play import evaluate
+from tmbot.train import train
+
+SELFPLAY_SEED = 10_000_000
+OPPONENTS = ("self", "heuristic", "heuristic:4")
+
+
+def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float) -> list[Path]:
+    """Plays `games` games in `workers` processes, cycling through `OPPONENTS`; returns the logs."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    per_worker = -(-games // workers)
+    processes, paths = [], []
+    for worker in range(workers):
+        count = min(per_worker, games - worker * per_worker)
+        if count <= 0:
+            break
+        seed = first_seed + worker * per_worker
+        opponent = OPPONENTS[worker % len(OPPONENTS)]
+        path = out_dir / f"selfplay-{seed:08d}-{opponent.replace(':', '')}.jsonl.gz"
+        processes.append(subprocess.Popen([
+            sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
+            "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
+        ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
+        paths.append(path)
+    for process in processes:
+        _, errors = process.communicate()
+        if process.returncode != 0:
+            raise RuntimeError(f"self-play worker failed:\n{errors}")
+    return paths
+
+
+def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
+        beta: float, temperature: float, eval_games: int) -> list[dict[str, float]]:
+    out.mkdir(parents=True, exist_ok=True)
+    history_path = out / "history.jsonl"
+    current = out / "iter-00"
+    if not current.exists():
+        shutil.copytree(init, current)
+    history = []
+    baseline = evaluate(current, eval_games)
+    print(f"iteration 0 (start): {baseline}", flush=True)
+    history.append({"iteration": 0, **baseline})
+    with history_path.open("a") as f:
+        f.write(json.dumps(history[-1]) + "\n")
+    for iteration in range(1, iterations + 1):
+        work = out / f"work-{iteration:02d}"
+        logs = generate(current, work / "raw", games, workers,
+                        SELFPLAY_SEED + iteration * 1_000_000, temperature)
+        cards = CardTable.load(current / "cards.json")
+        shards = work / "shards"
+        build(logs, shards, cards)
+        shutil.copy(current / "cards.json", shards / "cards.json")
+        nxt = out / f"iter-{iteration:02d}"
+        train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05)
+        metrics = evaluate(nxt, eval_games)
+        print(f"iteration {iteration}: {metrics}", flush=True)
+        history.append({"iteration": iteration, **metrics})
+        with history_path.open("a") as f:
+            f.write(json.dumps(history[-1]) + "\n")
+        shutil.rmtree(work / "raw")
+        current = nxt
+    return history
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--init", type=Path, required=True, help="model to start from, e.g. the imitation model")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--iterations", type=int, default=5)
+    parser.add_argument("--games", type=int, default=1800, help="self-play games per iteration")
+    parser.add_argument("--workers", type=int, default=9)
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--beta", type=float, default=0.5, help="AWR temperature: lower trusts advantages more")
+    parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature while playing")
+    parser.add_argument("--eval-games", type=int, default=100, help="evaluation seeds, each played from both seats")
+    args = parser.parse_args()
+    run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
+        args.temperature, args.eval_games)
+
+
+if __name__ == "__main__":
+    main()

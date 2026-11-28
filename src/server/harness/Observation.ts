@@ -4,6 +4,9 @@ import {Color} from '@/common/Color';
 import {Tag} from '@/common/cards/Tag';
 import {TileType} from '@/common/TileType';
 import {Units} from '@/common/Units';
+import {SpaceBonus} from '@/common/boards/SpaceBonus';
+import {SpaceType} from '@/common/boards/SpaceType';
+import {InputResponse} from '@/common/inputs/InputResponse';
 
 /** A card in play and the resources on it. */
 export type TableauCard = {name: string, resources: number};
@@ -52,6 +55,75 @@ export type Observation = {
   awards: Array<{name: string, fundedBy: Color | undefined, scores: Array<number>}>;
   rulingParty: string | undefined;
 };
+
+/** What a choice of one space offers: the space's kind, its placement bonuses and its neighbors. */
+export type SpaceFacts = {
+  type: string;
+  bonus: Array<string>;
+  adjacent: {
+    ocean: number,
+    greenery: number,
+    city: number,
+    otherTile: number,
+    mine: number,
+    opponents: number,
+    emptyLand: number,
+  };
+};
+
+/* Every space id named anywhere in `response`. */
+function spaceIds(response: InputResponse | undefined, into: Set<string>): Set<string> {
+  if (response === undefined) {
+    return into;
+  }
+  if (response.type === 'space') {
+    into.add(response.spaceId);
+  } else if (response.type === 'or') {
+    spaceIds(response.response, into);
+  } else if (response.type === 'and' || response.type === 'initialCards') {
+    response.responses.forEach((r) => spaceIds(r, into));
+  }
+  return into;
+}
+
+/** Describes, for `player`, every space the given responses name. */
+export function describeSpaces(
+  game: IGame, player: IPlayer, responses: ReadonlyArray<InputResponse | undefined>): Record<string, SpaceFacts> {
+  const ids = new Set<string>();
+  responses.forEach((response) => spaceIds(response, ids));
+  const result: Record<string, SpaceFacts> = {};
+  for (const id of ids) {
+    const moon = game.moonData?.moon;
+    const mars = game.board.spaces.find((s) => s.id === id);
+    const board = mars !== undefined ? game.board : moon;
+    const space = mars ?? moon?.spaces.find((s) => s.id === id);
+    if (space === undefined || board === undefined) {
+      continue;
+    }
+    const adjacent = {ocean: 0, greenery: 0, city: 0, otherTile: 0, mine: 0, opponents: 0, emptyLand: 0};
+    for (const neighbor of board.getAdjacentSpaces(space)) {
+      const tile = neighbor.tile?.tileType;
+      if (tile === TileType.OCEAN) {
+        adjacent.ocean++;
+      } else if (tile === TileType.GREENERY) {
+        adjacent.greenery++;
+      } else if (tile === TileType.CITY || tile === TileType.CAPITAL) {
+        adjacent.city++;
+      } else if (tile !== undefined) {
+        adjacent.otherTile++;
+      } else if (neighbor.spaceType === SpaceType.LAND) {
+        adjacent.emptyLand++;
+      }
+      if (neighbor.player === player) {
+        adjacent.mine++;
+      } else if (neighbor.player !== undefined) {
+        adjacent.opponents++;
+      }
+    }
+    result[id] = {type: space.spaceType, bonus: space.bonus.map((b) => SpaceBonus[b]), adjacent};
+  }
+  return result;
+}
 
 function publicPlayer(player: IPlayer): PublicPlayer {
   const tags: Partial<Record<Tag, number>> = {};
