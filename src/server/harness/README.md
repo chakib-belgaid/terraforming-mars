@@ -1,0 +1,49 @@
+# Self-play harness
+
+Plays full games in memory with the real engine (no HTTP, no database), for bots,
+training data and self-play. A 2-player base game with random players takes about
+20 ms.
+
+## Run it
+
+```bash
+npx tsx src/server/harness/cli.ts --games 100 --seed 1
+npx tsx src/server/harness/cli.ts --games 10 --expansions corpera,prelude,venus --log games.jsonl
+python3 src/server/harness/python/tm_harness.py   # Python drives seat 0, random plays seat 1
+```
+
+`--help` lists the options. The same seed and policies replay the same game.
+
+## How decisions work
+
+The engine asks a player for a `PlayerInput` tree (`OrOptions`, `SelectCard`, `SelectPayment`, ...).
+`Choices.ts` turns it into a flat list of legal choices, each with a readable `label` and the
+exact `response` the engine accepts:
+
+- `OrOptions` are flattened, so a turn offers "Play project card > Comet [megacredits:21]",
+  "Standard projects > Aquifer:SP [megacredits:18]", "Pass for this generation" side by side.
+- Card plays and payments come with up to two payments: resources first, or M€ first.
+- Inputs too large to list (keeping 10 starting cards, big `AndOptions`) become a sequence
+  of smaller decisions, such as "add card X" until "done". The policy sees each step.
+- Decisions with one legal choice are taken without asking the policy.
+
+If the engine still rejects a response, the runner records it in `GameResult.rejections`,
+stops offering that response, and asks again. Rejections point at enumeration gaps.
+
+## Stdio protocol
+
+With a `stdio` seat, the harness writes one JSON object per line to stdout:
+
+- `{"type": "decision", "seat": 0, "decision": {...}}`, answered with `{"choice": n}` on stdin
+- `{"type": "result", "result": {...}}` when a game ends
+- `{"type": "done"}` after the last game
+
+`decision.observation` (with `--observe`) is the player's full view, as the web client gets it.
+
+## Known gaps
+
+- Random self-play with fan expansions hits rare engine dead ends (about 1 game in 400),
+  such as a space selection with no spaces. Those games are abandoned with the reason in
+  `abandonReason`. Official expansions finished 300 of 300 games in testing.
+- `SelectAmount` ranges wider than 11 values are sampled evenly, keeping both ends.
+- Reds costs are reserved for project cards, not yet for standard projects.
