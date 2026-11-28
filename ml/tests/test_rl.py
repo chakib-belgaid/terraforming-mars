@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tmbot.cards import CardTable
-from tmbot.dataset import DecisionDataset, build, samples
+from tmbot.dataset import DecisionDataset, build, gae, samples
 from tmbot.model import ModelConfig, PolicyValueNet, save
 from tmbot.selfplay import play
 from tmbot.train import awr_weights, train
@@ -49,3 +49,16 @@ def test_awr_weights():
     weights = awr_weights(np.array([-1.0, 0.0, 1.0, 5.0]), 0.5)
     np.testing.assert_allclose(weights[:3], np.exp([-2.0, 0.0, 2.0]), rtol=1e-5)
     assert weights[3] == 20.0
+
+
+def test_gae_spans_monte_carlo_to_one_step():
+    values = [0.5, 0.6, 0.4]
+    np.testing.assert_allclose(gae(values, 1.0, 1.0), [0.5, 0.4, 0.6])
+    np.testing.assert_allclose(gae(values, 1.0, 0.0), [0.1, -0.2, 0.6])
+    np.testing.assert_allclose(gae(values, 0.0, 0.5), [0.1 + 0.5 * (-0.2 + 0.5 * -0.4), -0.2 + 0.5 * -0.4, -0.4])
+    assert gae([], 1.0, 0.9) == []
+
+
+def test_normalized_weights_ignore_scale():
+    small = awr_weights(np.array([0.01, -0.01]), 1.0, scale=0.01)
+    np.testing.assert_allclose(small, np.exp([1.0, -1.0]), rtol=1e-5)

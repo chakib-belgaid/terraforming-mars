@@ -116,3 +116,29 @@ out. Its 200-game evaluations moved between 42.5% and 48.5%, within the noise of
 The advantage is one game outcome minus the model's estimate, shared by all of a game's
 ~280 decisions, so most of the signal for any single move is noise. That likely explains the
 plateau.
+
+### Per-move credit with GAE
+
+```bash
+uv run python -m tmbot.rl --init models/awr-2 --out runs/gae-1 --iterations 6 --games 3000 \
+    --lam 0.95 --normalize --beta 1.0 --seed 30000000
+```
+
+`--lam` computes generalized advantage estimates over each player's decisions: a move is
+credited with how the model's own win estimate changed after it, blended toward the final
+result with weight `lam`. These advantages are smaller (standard deviation about 0.15), so
+`--normalize` scales them to unit spread before the AWR weighting.
+
+| GAE iteration | Win rate vs heuristic (200 games) | VP margin |
+| --- | --- | --- |
+| 0 (`awr-2`) | 42.5% | -0.9 |
+| 1 | 52.8% | +0.5 |
+| 2 | 50.0% | +1.8 |
+| 3 | 53.0% | +3.0 |
+| 4 | 53.5% | +3.1 |
+| 5 | 57.5% | +3.9 |
+| 6 | 60.0% | +5.2 |
+
+On the same 1,000 fresh games as above, iteration 3 wins 52.8% (+2.0 VP), iteration 5 57.8%
+(+4.3 VP) and iteration 6 (`gae-1`) **61.4% (+5.5 VP)** against the heuristic, which it now
+beats. Per-move credit broke the plateau where whole-game credit had stalled at about 46%.

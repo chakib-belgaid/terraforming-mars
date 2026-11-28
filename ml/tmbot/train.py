@@ -47,11 +47,11 @@ def total_loss(model: PolicyValueNet, batch: Mapping[str, mx.array]) -> mx.array
 MAX_WEIGHT = 20.0
 
 
-def awr_weights(advantage: np.ndarray, beta: float | None) -> np.ndarray | None:
-    """Advantage-weighted regression weights `exp(advantage / beta)`, capped; None for plain imitation."""
+def awr_weights(advantage: np.ndarray, beta: float | None, scale: float = 1.0) -> np.ndarray | None:
+    """Advantage-weighted regression weights `exp(advantage / (beta * scale))`, capped; None for plain imitation."""
     if beta is None:
         return None
-    return np.minimum(np.exp(advantage / beta), MAX_WEIGHT).astype(np.float32)
+    return np.minimum(np.exp(advantage / (beta * scale)), MAX_WEIGHT).astype(np.float32)
 
 
 def evaluate(model: PolicyValueNet, data: DecisionDataset, batch_size: int = 512) -> dict[str, float]:
@@ -95,11 +95,14 @@ def train(
     log_every: int = 200,
     init: Path | None = None,
     awr_beta: float | None = None,
+    normalize_advantages: bool = False,
 ) -> dict[str, float]:
     """Trains a model on the shards in `shard_dir` and saves it to `out_dir` after each epoch.
 
     `init` starts from a saved model instead of random weights. `awr_beta` switches the policy
     loss from imitation to advantage-weighted regression on the shards' `advantage`.
+    `normalize_advantages` divides advantages by their standard deviation over the training data,
+    so `awr_beta` means the same whatever their scale (small GAE advantages, for instance).
     """
     shard_dir = Path(shard_dir)
     shards = sorted(shard_dir.glob("shard-*.npz"))
@@ -123,6 +126,10 @@ def train(
     optimizer = optim.AdamW(learning_rate=schedule, weight_decay=0.01)
     step_fn = nn.value_and_grad(model, total_loss)
 
+    scale = 1.0
+    if normalize_advantages and "advantage" in train_data.arrays:
+        scale = float(train_data.arrays["advantage"].std()) or 1.0
+        print(f"advantage std {scale:.4f}")
     params = sum(v.size for _, v in nn.utils.tree_flatten(model.trainable_parameters()))
     print(f"train {len(train_data)} samples, validate {len(val_data)}, {params / 1e6:.2f}M parameters")
     step = 0
@@ -132,7 +139,7 @@ def train(
         running = 0.0
         for start in range(0, len(order) - batch_size + 1, batch_size):
             raw = train_data.batch(order[start:start + batch_size])
-            weights = awr_weights(raw.get("advantage", np.zeros(len(raw["target"]))), awr_beta)
+            weights = awr_weights(raw.get("advantage", np.zeros(len(raw["target"]))), awr_beta, scale)
             if weights is not None:
                 raw["weight"] = weights
             batch = to_mx(raw)

@@ -49,12 +49,29 @@ def outcomes(result: Mapping[str, Any]) -> dict[str, dict[str, float]]:
     return by_color
 
 
-def samples(paths: Iterable[Path]) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
+def gae(values: Sequence[float], reward: float, lam: float) -> list[float]:
+    """Generalized advantage estimates for one player's decisions in a game, in order.
+
+    `values` are the model's win estimates at each decision and `reward` is the final win share;
+    there is no discount. `lam` = 1 gives every decision `reward - value`. `lam` = 0 gives each
+    decision the change in estimate by the player's next decision, so a move is judged by what
+    happened right after it rather than by the whole rest of the game.
+    """
+    advantages = [0.0] * len(values)
+    running = 0.0
+    for t in reversed(range(len(values))):
+        following = reward if t == len(values) - 1 else values[t + 1]
+        running = (following - values[t]) + lam * running
+        advantages[t] = running
+    return advantages
+
+
+def samples(paths: Iterable[Path], lam: float = 1.0) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
     """Yields `(decision, choice, outcome)` for every decision of every finished game in `paths`.
 
-    `outcome["advantage"]` is the win share minus the model's own win estimate when the log
-    recorded one (self-play logs), and 0 otherwise. Decisions of abandoned games, and decisions
-    logged without an observation, are skipped.
+    When the log recorded the model's own win estimates (self-play logs), `outcome["advantage"]`
+    is the `gae` estimate with `lam` over each player's decisions; otherwise it is 0. Decisions of
+    abandoned games, and decisions logged without an observation, are skipped.
     """
     for path in paths:
         pending: dict[str, list[tuple[Mapping[str, Any], int, float | None]]] = defaultdict(list)
@@ -68,11 +85,15 @@ def samples(paths: Iterable[Path]) -> Iterator[tuple[Mapping[str, Any], int, dic
                 if not result["finished"]:
                     continue
                 by_color = outcomes(result)
-                for decision, choice, value in decisions:
+                advantages = [0.0] * len(decisions)
+                for color, outcome in by_color.items():
+                    mine = [i for i, (d, _, v) in enumerate(decisions) if d["color"] == color and v is not None]
+                    estimates = gae([decisions[i][2] for i in mine], outcome["won"], lam)
+                    for i, advantage in zip(mine, estimates):
+                        advantages[i] = advantage
+                for (decision, choice, _), advantage in zip(decisions, advantages):
                     if decision.get("observation") is not None:
-                        outcome = dict(by_color[decision["color"]])
-                        outcome["advantage"] = 0.0 if value is None else outcome["won"] - value
-                        yield decision, choice, outcome
+                        yield decision, choice, {**by_color[decision["color"]], "advantage": advantage}
 
 
 class ShardWriter:
@@ -130,9 +151,10 @@ class ShardWriter:
         self._reset()
 
 
-def build(log_paths: Sequence[Path], out_dir: Path, cards: CardTable, shard_size: int = 20000) -> ShardWriter:
+def build(log_paths: Sequence[Path], out_dir: Path, cards: CardTable, shard_size: int = 20000,
+          lam: float = 1.0) -> ShardWriter:
     writer = ShardWriter(out_dir, cards, shard_size)
-    for decision, choice, outcome in samples(log_paths):
+    for decision, choice, outcome in samples(log_paths, lam):
         writer.add(decision, choice, outcome)
     writer.flush()
     return writer

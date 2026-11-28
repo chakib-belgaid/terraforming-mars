@@ -6,7 +6,8 @@ Each iteration:
 1. The current model plays `--games` games, sampling its moves, split across worker processes
    and opponents (itself, the heuristic, the jittered heuristic). Every model decision is logged
    with the model's own win estimate.
-2. The logs become shards whose `advantage` is the game's win share minus that estimate.
+2. The logs become shards whose `advantage` is the GAE(`--lam`) estimate: with `--lam 1`, the
+   game's win share minus that estimate; lower values credit changes in the estimate instead.
 3. The model is fine-tuned on them: moves that did better than expected get more weight.
 4. The new model plays the heuristic greedily from both seats, and the result is recorded.
 
@@ -57,7 +58,8 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
 
 
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
-        beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED) -> list[dict[str, float]]:
+        beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 1.0,
+        normalize: bool = False) -> list[dict[str, float]]:
     out.mkdir(parents=True, exist_ok=True)
     history_path = out / "history.jsonl"
     current = out / "iter-00"
@@ -75,10 +77,11 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
                         seed + iteration * 1_000_000, temperature)
         cards = CardTable.load(current / "cards.json")
         shards = work / "shards"
-        build(logs, shards, cards)
+        build(logs, shards, cards, lam=lam)
         shutil.copy(current / "cards.json", shards / "cards.json")
         nxt = out / f"iter-{iteration:02d}"
-        train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05)
+        train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05,
+              normalize_advantages=normalize)
         metrics = evaluate(nxt, eval_games)
         print(f"iteration {iteration}: {metrics}", flush=True)
         history.append({"iteration": iteration, **metrics})
@@ -103,9 +106,12 @@ def main() -> None:
     parser.add_argument("--eval-games", type=int, default=100, help="evaluation seeds, each played from both seats")
     parser.add_argument("--seed", type=int, default=SELFPLAY_SEED,
                         help="seed base for self-play; give each run its own, e.g. 20000000 for a second run")
+    parser.add_argument("--lam", type=float, default=1.0,
+                        help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
+    parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
     args = parser.parse_args()
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
-        args.temperature, args.eval_games, args.seed)
+        args.temperature, args.eval_games, args.seed, args.lam, args.normalize)
 
 
 if __name__ == "__main__":
