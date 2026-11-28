@@ -22,6 +22,18 @@ describe('ChooseCards', () => {
     player.megaCredits = 100;
   });
 
+  it('lets a player with negative M€ buy nothing', () => {
+    player.megaCredits = -1;
+
+    const selectCard = cast(
+      new ChooseCards(player, [aquiferPumping, ioMiningIndustries], {paying: true}).execute(),
+      SelectCard<IProjectCard>,
+    );
+
+    expect(selectCard.config.max).to.eq(0);
+    selectCard.process({type: 'card', cards: []});
+  });
+
   it('shows calculated project costs when paying for cards', () => {
     player.megaCredits = player.cardCost;
     player.playedCards.push(newProjectCard(CardName.EARTH_CATAPULT)!);
