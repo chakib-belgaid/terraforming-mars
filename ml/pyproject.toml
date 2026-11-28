@@ -3,7 +3,10 @@ name = "tmbot"
 version = "0.1.0"
 description = "Data and encoders for training a Terraforming Mars bot on the in-memory self-play harness"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26"]
+dependencies = [
+    "mlx>=0.32.5",
+    "numpy>=1.26",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]

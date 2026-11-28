@@ -48,3 +48,28 @@ exported from the engine (`CardTable.features`). Opponents' hands are never incl
 
 `DecisionDataset(paths).batch(indices)` returns these arrays with choices padded to the
 largest decision in the batch, plus `choice_mask`.
+
+## Train and evaluate
+
+```bash
+uv run python -m tmbot.train data/shards --out models/imitation-v1 --epochs 4
+uv run python -m tmbot.play models/imitation-v1 --games 200 --opponent heuristic
+```
+
+`PolicyValueNet` (1.3M parameters) encodes the state into one vector and each choice into
+another, then scores every choice; a value head predicts the win and VP margin. Card embeddings
+start from the engine's static card features. `play` runs the model in real games from both
+seats, on seeds 1,000,000 and up, away from the training seeds.
+
+First run (4,000 heuristic games with jitter, 1.14M decisions, 4 epochs, about 16 minutes on an M5):
+
+| Measure | Result |
+| --- | --- |
+| Held-out agreement with the heuristic | 70.5% (first choice: 23.8%, uniform random: 21.1%) |
+| Held-out win prediction | 74.9% |
+| Against random, 400 games | won 100%, +61 VP |
+| Against the heuristic, 400 games | won 25.8%, -14 VP |
+
+Most disagreements are in the action menu ("Take your first/next action": 65-68% agreement,
+63% of decisions). Choices that target a player carry no player identity, so those decisions
+are at chance, and spaces carry no bonus or adjacency information.

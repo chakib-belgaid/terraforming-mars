@@ -1,0 +1,89 @@
+"""Plays a trained model in real games and reports how it does against a harness policy.
+
+    python -m tmbot.play models/imitation --games 100 --opponent heuristic
+
+The model plays each seed from both seats, so first-player advantage cancels out. Evaluation
+seeds start at 1,000,000, away from the seeds used to generate training data.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any, Mapping
+
+import mlx.core as mx
+import numpy as np
+
+from tmbot.encode import ChoiceEncoder, StateEncoder, prompt_id
+from tmbot.harness import Harness
+from tmbot.model import PolicyValueNet, load, to_mx
+
+EVAL_SEED = 1_000_000
+
+
+class ModelPolicy:
+    """Picks the choice the model scores highest, or samples with `temperature` > 0."""
+
+    def __init__(self, model: PolicyValueNet, states: StateEncoder, choices: ChoiceEncoder,
+                 temperature: float = 0.0, seed: int = 0) -> None:
+        self.model = model
+        self.states = states
+        self.choices = choices
+        self.temperature = temperature
+        self.rng = np.random.default_rng(seed)
+
+    def logits(self, decision: Mapping[str, Any]) -> np.ndarray:
+        state = self.states.encode(decision["observation"])
+        choices = self.choices.encode(decision["choices"])
+        batch = {f"state_{k}": v[None] for k, v in state.items()}
+        batch.update({f"choice_{k}": v[None] for k, v in choices.items()})
+        batch["prompt"] = np.asarray([prompt_id(decision["prompt"])], dtype=np.int32)
+        batch["choice_mask"] = np.ones((1, len(decision["choices"])), dtype=np.float32)
+        logits, _ = self.model(to_mx(batch))
+        return np.array(logits[0])
+
+    def __call__(self, decision: Mapping[str, Any]) -> int:
+        logits = self.logits(decision)
+        if self.temperature <= 0:
+            return int(np.argmax(logits))
+        z = (logits - logits.max()) / self.temperature
+        p = np.exp(z) / np.exp(z).sum()
+        return int(self.rng.choice(len(p), p=p))
+
+
+def evaluate(model_dir: Path, games: int = 100, opponent: str = "heuristic", expansions: str = "corpera",
+             seed: int = EVAL_SEED) -> dict[str, float]:
+    """Plays `games` seeds from each seat; returns the model's win rate and average VP margin."""
+    model, cards = load(model_dir)
+    policy = ModelPolicy(model, StateEncoder(cards), ChoiceEncoder(cards))
+    wins = margin = played = abandoned = 0.0
+    for model_seat in (0, 1):
+        seats = ["stdio", opponent] if model_seat == 0 else [opponent, "stdio"]
+        with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), observe=True) as harness:
+            for result in harness.play({model_seat: policy}):
+                if not result["finished"]:
+                    abandoned += 1
+                    continue
+                me = result["players"][model_seat]
+                other = result["players"][1 - model_seat]
+                played += 1
+                wins += 1 / len(result["winners"]) if me["color"] in result["winners"] else 0
+                margin += me["victoryPoints"] - other["victoryPoints"]
+        mx.clear_cache()
+    return {"games": played, "win_rate": wins / max(played, 1), "margin": margin / max(played, 1), "abandoned": abandoned}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("--games", type=int, default=100, help="seeds to play; each is played from both seats")
+    parser.add_argument("--opponent", default="heuristic")
+    parser.add_argument("--expansions", default="corpera")
+    args = parser.parse_args()
+    metrics = evaluate(args.model, args.games, args.opponent, args.expansions)
+    print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
+
+
+if __name__ == "__main__":
+    main()

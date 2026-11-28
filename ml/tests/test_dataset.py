@@ -8,6 +8,7 @@ import pytest
 from tmbot.cards import CardTable
 from tmbot.dataset import DecisionDataset, build, samples
 from tmbot.generate import generate
+from tmbot.model import ModelConfig, PolicyValueNet, to_mx
 
 pytestmark = pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
 
@@ -51,3 +52,13 @@ def test_shards_round_trip_into_padded_batches(logs, cards, tmp_path):
     chosen = batch["choice_mask"][np.arange(rows), batch["target"]]
     assert chosen.all(), "the chosen index must point at a real choice"
     assert ((batch["won"] == 1) | (batch["won"] == 0) | (batch["won"] == 0.5)).all()
+
+
+def test_model_accepts_dataset_batches(logs, cards, tmp_path):
+    writer = build(logs, tmp_path, cards)
+    dataset = DecisionDataset(writer.paths)
+    batch = dataset.batch(np.arange(16))
+    model = PolicyValueNet(ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=16, hidden=32), cards.features)
+    logits, value = model(to_mx(batch))
+    assert logits.shape == batch["choice_mask"].shape
+    assert value.shape == (16, 2)

@@ -159,7 +159,7 @@ class DecisionDataset:
         `choice_mask` is 1 for real choices and 0 for padding.
         """
         indices = np.asarray(indices)
-        out = {key[len("state_"):]: value[indices] for key, value in self.arrays.items() if key.startswith("state_")}
+        out = {key: value[indices] for key, value in self.arrays.items() if key.startswith("state_")}
         for key in ("target", "prompt", "won", "margin", "vp"):
             out[key] = self.arrays[key][indices]
         counts = self.offsets[indices + 1] - self.offsets[indices]
