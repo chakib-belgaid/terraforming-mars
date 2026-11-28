@@ -294,7 +294,12 @@ function expandOr(input: OrOptions, player: IPlayer, limits: ChoiceLimits): Arra
   const children = input.options
     .map((option, index) => ({option, index}))
     .filter(({option}) => !(option instanceof UndoActionOption));
-  const expanded = children.map(({option, index}) => ({option, index, choices: expand(option, player, limits)}));
+  // A multi-card pick inside a menu (Sell patents) would list every subset; pick its cards one at a time instead.
+  const expanded = children.map(({option, index}) => ({
+    option,
+    index,
+    choices: option instanceof SelectCard && option.config.max > 1 ? cardsOneAtATime(option) : expand(option, player, limits),
+  }));
   const total = expanded.reduce((acc, {choices}) => acc + choices.length, 0);
 
   const result: Array<Choice> = [];
@@ -442,6 +447,16 @@ function expandCards<T extends ICard>(input: SelectCard<T>, min: number, max: nu
     }
   }
   return result;
+}
+
+/* Offers `input` as one choice whose cards are picked one decision at a time. */
+function cardsOneAtATime<T extends ICard>(input: SelectCard<T>): Array<Choice> {
+  const cards = selectableCards(input);
+  const upper = Math.min(input.config.max, cards.length);
+  if (upper < input.config.min) {
+    return [];
+  }
+  return [{label: 'cards (one at a time)', input, resolve: (ask) => pickCardsOneByOne(input, cards, input.config.min, upper, ask)}];
 }
 
 /* Picks cards one decision at a time, offering to stop once `min` are picked. */

@@ -10,7 +10,7 @@ training data and self-play. A 2-player base game with random players takes abou
 npx tsx src/server/harness/cli.ts --games 100 --seed 1
 npx tsx src/server/harness/cli.ts --games 200 --seats heuristic,random    # baseline bot vs random
 npx tsx src/server/harness/cli.ts --games 10 --expansions corpera,prelude,venus --log games.jsonl
-python3 src/server/harness/python/tm_harness.py   # Python drives seat 0, random plays seat 1
+(cd ml && uv run python -m tmbot.harness)        # Python drives seat 0, random plays seat 1
 ```
 
 `--help` lists the options. The same seed and policies replay the same game.
@@ -52,7 +52,11 @@ With a `stdio` seat, the harness writes one JSON object per line to stdout:
 - `{"type": "result", "result": {...}}` when a game ends
 - `{"type": "done"}` after the last game
 
-`decision.observation` (with `--observe`) is the player's full view, as the web client gets it.
+`decision.observation` is set with `--observe`: a compact `Observation` (about 4 KB) holding only
+what the deciding player may know. `--observe-full` gives the web client's full view instead.
+
+`exportCards.ts` writes a static feature record for every card. The Python package in
+[ml/](../../../ml) turns logs and card records into training arrays.
 
 ## Known gaps
 

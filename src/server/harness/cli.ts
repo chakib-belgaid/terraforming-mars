@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import * as zlib from 'zlib';
+import {Writable} from 'stream';
 import {parseArgs} from 'util';
 import {DEFAULT_EXPANSIONS} from '@/common/cards/GameModule';
 import {GameOptions} from '@/server/game/GameOptions';
@@ -18,8 +20,9 @@ Usage: npx tsx src/server/harness/cli.ts [options]
                     (default random,random). NOISE adds up to that many M€ of jitter per choice.
   --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera)
   --draft           Use the draft variant
-  --observe         Include each player's full game view in every decision
-  --log FILE        Write every decision and result as JSON lines to FILE
+  --observe         Include a compact view of the game, as the deciding player sees it, in every decision
+  --observe-full    Include the web client's full view instead (about 24 KB per decision)
+  --log FILE        Write every decision and result as JSON lines to FILE (gzipped if FILE ends in .gz)
   --help            Show this message
 
 With a stdio seat, decisions go to stdout as JSON lines and each needs a {"choice": n} line on stdin.
@@ -41,17 +44,28 @@ function expansionsFrom(list: string): GameOptions['expansions'] {
   return expansions;
 }
 
+function openLog(path: string): Writable {
+  const file = fs.createWriteStream(path);
+  if (!path.endsWith('.gz')) {
+    return file;
+  }
+  const gzip = zlib.createGzip();
+  gzip.pipe(file);
+  return gzip;
+}
+
 async function main() {
   const {values} = parseArgs({
     options: {
-      games: {type: 'string', default: '1'},
-      seed: {type: 'string', default: '1'},
-      seats: {type: 'string', default: 'random,random'},
-      expansions: {type: 'string', default: 'corpera'},
-      draft: {type: 'boolean', default: false},
-      observe: {type: 'boolean', default: false},
-      log: {type: 'string'},
-      help: {type: 'boolean', default: false},
+      'games': {type: 'string', default: '1'},
+      'seed': {type: 'string', default: '1'},
+      'seats': {type: 'string', default: 'random,random'},
+      'expansions': {type: 'string', default: 'corpera'},
+      'draft': {type: 'boolean', default: false},
+      'observe': {type: 'boolean', default: false},
+      'observe-full': {type: 'boolean', default: false},
+      'log': {type: 'string'},
+      'help': {type: 'boolean', default: false},
     },
   });
   if (values.help) {
@@ -73,7 +87,7 @@ async function main() {
     expansions: expansionsFrom(values.expansions),
     draftVariant: values.draft,
   };
-  const log = values.log !== undefined ? fs.createWriteStream(values.log) : undefined;
+  const log = values.log === undefined ? undefined : openLog(values.log);
 
   const results: Array<GameResult> = [];
   const started = Date.now();
@@ -93,7 +107,8 @@ async function main() {
       default: throw new Error(`Unknown policy ${seatSpec}`);
       }
     });
-    const result = await runGame({seed, gameOptions, observe: values.observe}, policies, (decision, choice) => {
+    const observe = values['observe-full'] ? 'full' : values.observe;
+    const result = await runGame({seed, gameOptions, observe}, policies, (decision, choice) => {
       log?.write(JSON.stringify({type: 'decision', decision, choice}) + '\n');
     });
     results.push(result);

@@ -34,7 +34,7 @@ export type Decision = {
   /** The title of the input being answered. */
   prompt: string;
   choices: ReadonlyArray<ChoiceView>;
-  /** The player's full view of the game, as the web client receives it. Only set when observation is on. */
+  /** The game as this player sees it: an `Observation`, or the web client's full view. Only set when observation is on. */
   observation?: unknown;
 };
 

@@ -1,0 +1,53 @@
+"""End-to-end: plays real harness games, builds shards, and loads batches."""
+
+import shutil
+
+import numpy as np
+import pytest
+
+from tmbot.cards import CardTable
+from tmbot.dataset import DecisionDataset, build, samples
+from tmbot.generate import generate
+
+pytestmark = pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
+
+
+@pytest.fixture(scope="module")
+def logs(tmp_path_factory):
+    return generate(games=4, workers=2, out_dir=tmp_path_factory.mktemp("raw"))
+
+
+@pytest.fixture(scope="module")
+def cards(tmp_path_factory):
+    return CardTable.export(tmp_path_factory.mktemp("cards") / "cards.json")
+
+
+def test_card_export_covers_the_engine(cards):
+    assert len(cards) > 900
+    assert cards.id("Comet") > 1
+
+
+def test_every_sample_has_an_outcome(logs):
+    rows = list(samples(logs))
+    assert len(rows) > 100
+    colors = {decision["color"] for decision, _, _ in rows}
+    assert len(colors) == 2
+    for decision, choice, outcome in rows:
+        assert 0 <= choice < len(decision["choices"])
+        assert outcome["won"] in (0.0, 0.5, 1.0)
+
+
+def test_shards_round_trip_into_padded_batches(logs, cards, tmp_path):
+    writer = build(logs, tmp_path, cards, shard_size=300)
+    assert len(writer.paths) > 1
+    dataset = DecisionDataset(writer.paths)
+    assert len(dataset) == len(list(samples(logs))) - writer.skipped
+
+    batch = dataset.batch(np.arange(0, len(dataset), 7))
+    rows = len(batch["target"])
+    width = batch["choice_mask"].shape[1]
+    assert batch["choice_kind"].shape == (rows, width)
+    assert batch["choice_numeric"].shape[:2] == (rows, width)
+    chosen = batch["choice_mask"][np.arange(rows), batch["target"]]
+    assert chosen.all(), "the chosen index must point at a real choice"
+    assert ((batch["won"] == 1) | (batch["won"] == 0) | (batch["won"] == 0.5)).all()

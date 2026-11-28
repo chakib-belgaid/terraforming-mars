@@ -6,7 +6,7 @@ view of the game. Your policy returns the index of one choice.
 
 Example::
 
-    from tm_harness import Harness
+    from tmbot.harness import Harness
 
     def first_choice(decision):
         return 0
@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 Decision = dict[str, Any]
 Policy = Callable[[Decision], int]
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Harness:
@@ -39,7 +39,7 @@ class Harness:
         seed: int = 1,
         expansions: Sequence[str] = ("corpera",),
         draft: bool = False,
-        observe: bool = False,
+        observe: bool | str = False,
         repo_root: Path = REPO_ROOT,
     ) -> None:
         if "stdio" not in seats:
@@ -53,7 +53,9 @@ class Harness:
         ]
         if draft:
             command.append("--draft")
-        if observe:
+        if observe == "full":
+            command.append("--observe-full")
+        elif observe:
             command.append("--observe")
         self._process = subprocess.Popen(
             command,

@@ -11,6 +11,7 @@ import {Phase} from '@/common/Phase';
 import {toName} from '@/common/utils/utils';
 import {ChoiceLimits, DEFAULT_LIMITS, decide} from './Choices';
 import {Decision, IPolicy, seededRandom} from './Policy';
+import {observe} from './Observation';
 
 /** Settings for one harness game. */
 export type HarnessGameConfig = {
@@ -29,8 +30,11 @@ export type HarnessGameConfig = {
    * A rejected complete response is not offered again for the same input.
    */
   maxRejections?: number;
-  /** When true, each decision carries the player's full view of the game. */
-  observe?: boolean;
+  /**
+   * What each decision carries about the game: nothing (the default), the compact `Observation` (`true`),
+   * or the web client's full view (`'full'`).
+   */
+  observe?: boolean | 'full';
 };
 
 /** A player's standing when the game stopped. */
@@ -176,7 +180,7 @@ export async function runGame(
           color: player.color,
           prompt,
           choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
-          observation: config.observe ? Server.getPlayerModel(player) : undefined,
+          observation: config.observe === 'full' ? Server.getPlayerModel(player) : config.observe ? observe(game, player) : undefined,
         };
         const choice = await policies[seat].choose(decision, {game, player, input: part, choices});
         onDecision?.(decision, choice);

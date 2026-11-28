@@ -3,6 +3,7 @@ import {DEFAULT_EXPANSIONS} from '@/common/cards/GameModule';
 import {GameOptions} from '@/server/game/GameOptions';
 import {GameResult, runGame} from '@/server/harness/GameRunner';
 import {Decision, RandomPolicy} from '@/server/harness/Policy';
+import {Observation} from '@/server/harness/Observation';
 
 function play(seed: number, expansions: Partial<GameOptions['expansions']> = {}, onDecision?: (d: Decision, c: number) => void): Promise<GameResult> {
   return runGame(
@@ -59,10 +60,22 @@ describe('GameRunner', () => {
 
   it('includes the player view when observing', async () => {
     let observation: unknown;
-    await runGame({seed: 3, observe: true, maxDecisions: 1}, [new RandomPolicy(1), new RandomPolicy(2)], (decision) => {
+    await runGame({seed: 3, observe: 'full', maxDecisions: 1}, [new RandomPolicy(1), new RandomPolicy(2)], (decision) => {
       observation = decision.observation;
     });
 
     expect(observation).to.have.property('thisPlayer');
+  });
+
+  it('includes a compact view that hides opponents\' hands', async () => {
+    const observations: Array<Observation> = [];
+    await runGame({seed: 3, observe: true, maxDecisions: 60}, [new RandomPolicy(1), new RandomPolicy(2)], (decision) => {
+      observations.push(decision.observation as Observation);
+    });
+    const observation = observations[observations.length - 1];
+
+    expect(observation.players).has.length(2);
+    expect(observation.hand).has.length(observation.players[0].handSize);
+    expect(JSON.stringify(observation)).has.length.lessThan(10000);
   });
 });

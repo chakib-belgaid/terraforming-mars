@@ -1,0 +1,98 @@
+"""The static card table: one row of features per card, exported from the game engine."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+from tmbot.harness import REPO_ROOT
+
+TAGS = (
+    "building", "space", "science", "power", "earth", "jovian", "venus", "plant", "microbe",
+    "animal", "city", "moon", "mars", "crime", "wild", "event", "clone",
+)
+CARD_TYPES = (
+    "event", "active", "automated", "prelude", "corporation", "ceo", "standard_project", "standard_action", "proxy",
+)
+CARD_KINDS = ("project", "corporation", "prelude", "ceo", "standardProject", "standardAction")
+VP_KINDS = ("resources", "tags", "special", "other")
+UNITS = ("megacredits", "steel", "titanium", "plants", "energy", "heat")
+
+PAD = 0
+UNKNOWN = 1
+
+
+def _one_hot(value: str | None, vocabulary: Sequence[str]) -> list[float]:
+    return [1.0 if value == v else 0.0 for v in vocabulary]
+
+
+def _bound(value: float | None, scale: float, offset: float = 0.0) -> list[float]:
+    """A present flag and the scaled value, so absent and zero differ."""
+    return [0.0, 0.0] if value is None else [1.0, (value + offset) / scale]
+
+
+def card_features(record: dict[str, Any]) -> list[float]:
+    """Turns one exported card record into a fixed-length feature list, roughly in [0, 1]."""
+    req = record["requirements"]
+    tags = [record["tags"].count(t) for t in TAGS]
+    features = [
+        record["cost"] / 30,
+        *_one_hot(record["type"], CARD_TYPES),
+        *_one_hot(record["kind"], CARD_KINDS),
+        *tags,
+        (record.get("victoryPoints") or 0) / 5,
+        *_one_hot(record.get("victoryPointsKind"), VP_KINDS),
+        1.0 if record.get("resourceType") else 0.0,
+        (record.get("startingMegaCredits") or 0) / 60,
+        *_bound(req.get("oxygenMin"), 14), *_bound(req.get("oxygenMax"), 14),
+        *_bound(req.get("temperatureMin"), 38, 30), *_bound(req.get("temperatureMax"), 38, 30),
+        *_bound(req.get("oceansMin"), 9), *_bound(req.get("oceansMax"), 9),
+        *_bound(req.get("venusMin"), 30), *_bound(req.get("venusMax"), 30),
+        req["tags"] / 3, req["other"] / 3,
+        *(record["production"][u] / 5 for u in UNITS),
+        *(record["stock"][u] / 10 for u in UNITS),
+        record["tr"] / 3, record["temperature"] / 3, record["oxygen"] / 2, record["venus"] / 3,
+        record["oceans"] / 2, record["cities"], record["greeneries"], record["drawCards"] / 3,
+    ]
+    return [float(x) for x in features]
+
+
+class CardTable:
+    """Maps card names to dense ids and holds one feature row per id.
+
+    Id 0 is padding and id 1 stands for any card the table does not know.
+    """
+
+    def __init__(self, records: Sequence[dict[str, Any]]) -> None:
+        self.names = [record["name"] for record in records]
+        self._ids = {name: i + 2 for i, name in enumerate(self.names)}
+        rows = [card_features(record) for record in records]
+        width = len(rows[0]) if rows else 0
+        self.features = np.zeros((len(rows) + 2, width), dtype=np.float32)
+        if rows:
+            self.features[2:] = np.asarray(rows, dtype=np.float32)
+
+    def __len__(self) -> int:
+        return len(self.names) + 2
+
+    def id(self, name: str | None) -> int:
+        if name is None:
+            return PAD
+        return self._ids.get(name, UNKNOWN)
+
+    @classmethod
+    def load(cls, path: Path) -> "CardTable":
+        return cls(json.loads(Path(path).read_text()))
+
+    @classmethod
+    def export(cls, path: Path, repo_root: Path = REPO_ROOT) -> "CardTable":
+        """Exports the card table from the engine to `path` and loads it."""
+        subprocess.run(
+            ["npx", "tsx", "src/server/harness/exportCards.ts", str(Path(path).resolve())],
+            cwd=repo_root, check=True, capture_output=True,
+        )
+        return cls.load(path)
