@@ -21,6 +21,7 @@ import numpy as np
 from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
 from tmbot.harness import Harness
 from tmbot.model import PolicyValueNet, load, to_mx
+from tmbot.play import opponent_seat
 
 
 class RecordingPolicy:
@@ -65,10 +66,13 @@ def play(model_dir: Path, games: int, seed: int, opponent: str, out_path: Path,
         if opponent == "self":
             sessions = [(["stdio", "stdio"], {0: policy, 1: policy}, games, seed)]
         else:
+            other_seat, other_policy = opponent_seat(opponent)
             half = games // 2
+            first = {0: policy} if other_policy is None else {0: policy, 1: other_policy}
+            second = {1: policy} if other_policy is None else {1: policy, 0: other_policy}
             sessions = [
-                (["stdio", opponent], {0: policy}, half, seed),
-                ([opponent, "stdio"], {1: policy}, games - half, seed + half),
+                (["stdio", other_seat], first, half, seed),
+                ([other_seat, "stdio"], second, games - half, seed + half),
             ]
         for seats, policies, count, first_seed in sessions:
             if count <= 0:
@@ -85,7 +89,8 @@ def main() -> None:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--games", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--opponent", default="self", help="'self' or a harness policy such as heuristic:4")
+    parser.add_argument("--opponent", default="self",
+                        help="'self', a harness policy such as heuristic:4, or model:PATH for a greedy saved model")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--expansions", default="corpera")

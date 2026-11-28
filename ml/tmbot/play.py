@@ -1,6 +1,7 @@
 """Plays a trained model in real games and reports how it does against a harness policy.
 
     python -m tmbot.play models/imitation --games 100 --opponent heuristic
+    python -m tmbot.play models/gae-1 --games 100 --opponent model:models/awr-2
 
 The model plays each seed from both seats, so first-player advantage cancels out. Evaluation
 seeds start at 1,000,000, away from the seeds used to generate training data.
@@ -52,16 +53,34 @@ class ModelPolicy:
         return int(self.rng.choice(len(p), p=p))
 
 
+def model_policy(model_dir: Path, temperature: float = 0.0, seed: int = 0) -> ModelPolicy:
+    model, cards = load(model_dir)
+    return ModelPolicy(model, StateEncoder(cards), ChoiceEncoder(cards), temperature, seed)
+
+
+def opponent_seat(opponent: str) -> tuple[str, ModelPolicy | None]:
+    """The harness seat for `opponent`, and the policy to drive it when it is a saved model.
+
+    `opponent` is a harness policy such as `heuristic`, or `model:PATH` for a greedy saved model.
+    """
+    if opponent.startswith("model:"):
+        return "stdio", model_policy(Path(opponent[len("model:"):]))
+    return opponent, None
+
+
 def evaluate(model_dir: Path, games: int = 100, opponent: str = "heuristic", expansions: str = "corpera",
              seed: int = EVAL_SEED) -> dict[str, float]:
     """Plays `games` seeds from each seat; returns the model's win rate and average VP margin."""
-    model, cards = load(model_dir)
-    policy = ModelPolicy(model, StateEncoder(cards), ChoiceEncoder(cards))
+    policy = model_policy(model_dir)
+    other_seat, other_policy = opponent_seat(opponent)
     wins = margin = played = abandoned = 0.0
     for model_seat in (0, 1):
-        seats = ["stdio", opponent] if model_seat == 0 else [opponent, "stdio"]
+        seats = ["stdio", other_seat] if model_seat == 0 else [other_seat, "stdio"]
+        policies = {model_seat: policy}
+        if other_policy is not None:
+            policies[1 - model_seat] = other_policy
         with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), observe=True) as harness:
-            for result in harness.play({model_seat: policy}):
+            for result in harness.play(policies):
                 if not result["finished"]:
                     abandoned += 1
                     continue
@@ -78,7 +97,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", type=Path)
     parser.add_argument("--games", type=int, default=100, help="seeds to play; each is played from both seats")
-    parser.add_argument("--opponent", default="heuristic")
+    parser.add_argument("--opponent", default="heuristic", help="a harness policy, or model:PATH for a saved model")
     parser.add_argument("--expansions", default="corpera")
     parser.add_argument("--seed", type=int, default=EVAL_SEED, help="first evaluation seed")
     args = parser.parse_args()

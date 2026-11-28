@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -83,7 +83,7 @@ def evaluate(model: PolicyValueNet, data: DecisionDataset, batch_size: int = 512
 
 
 def train(
-    shard_dir: Path,
+    shard_dir: Path | Sequence[Path],
     out_dir: Path,
     epochs: int = 4,
     batch_size: int = 256,
@@ -99,13 +99,17 @@ def train(
 ) -> dict[str, float]:
     """Trains a model on the shards in `shard_dir` and saves it to `out_dir` after each epoch.
 
+    `shard_dir` may be several directories; their shards are pooled, the last directory's last
+    shards are held out, and the first directory's `cards.json` is used.
+
     `init` starts from a saved model instead of random weights. `awr_beta` switches the policy
     loss from imitation to advantage-weighted regression on the shards' `advantage`.
     `normalize_advantages` divides advantages by their standard deviation over the training data,
     so `awr_beta` means the same whatever their scale (small GAE advantages, for instance).
     """
-    shard_dir = Path(shard_dir)
-    shards = sorted(shard_dir.glob("shard-*.npz"))
+    dirs = [Path(shard_dir)] if isinstance(shard_dir, (str, Path)) else [Path(d) for d in shard_dir]
+    shard_dir = dirs[0]
+    shards = [path for d in dirs for path in sorted(d.glob("shard-*.npz"))]
     held_out = max(1, round(len(shards) * validation)) if len(shards) > 1 else 0
     train_data = DecisionDataset(shards[:len(shards) - held_out] or shards)
     val_data = DecisionDataset(shards[len(shards) - held_out:] or shards)
@@ -159,7 +163,7 @@ def train(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("shards", type=Path)
+    parser.add_argument("shards", type=Path, nargs="+", help="one or more shard directories")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=256)

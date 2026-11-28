@@ -44,6 +44,17 @@ def test_selfplay_logs_advantages_and_trains(tiny_model, tmp_path):
     assert (tmp_path / "next" / "model.safetensors").exists()
 
 
+def test_saved_model_opponents(tiny_model, tmp_path):
+    from tmbot.play import evaluate
+    log = tmp_path / "versus.jsonl.gz"
+    assert play(tiny_model, 2, 7_000_020, f"model:{tiny_model}", log) == 2
+    rows = list(samples([log]))
+    assert len({decision["color"] for decision, _, _ in rows}) == 2, "the model played both seats over the two games"
+    metrics = evaluate(tiny_model, 2, opponent=f"model:{tiny_model}", seed=7_000_030)
+    # Two greedy untrained models can stall until the generation cap, which abandons the game.
+    assert metrics["games"] + metrics["abandoned"] == 4
+
+
 def test_awr_weights():
     assert awr_weights(np.zeros(3), None) is None
     weights = awr_weights(np.array([-1.0, 0.0, 1.0, 5.0]), 0.5)
