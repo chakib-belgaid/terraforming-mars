@@ -10,7 +10,8 @@ Each iteration:
 3. The model is fine-tuned on them: moves that did better than expected get more weight.
 4. The new model plays the heuristic greedily from both seats, and the result is recorded.
 
-Seeds never repeat across iterations, and stay below the evaluation seeds.
+Seeds never repeat across iterations of a run, and never overlap the evaluation seeds. Give each
+run its own `--seed` base.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
 
 
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
-        beta: float, temperature: float, eval_games: int) -> list[dict[str, float]]:
+        beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED) -> list[dict[str, float]]:
     out.mkdir(parents=True, exist_ok=True)
     history_path = out / "history.jsonl"
     current = out / "iter-00"
@@ -71,7 +72,7 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
     for iteration in range(1, iterations + 1):
         work = out / f"work-{iteration:02d}"
         logs = generate(current, work / "raw", games, workers,
-                        SELFPLAY_SEED + iteration * 1_000_000, temperature)
+                        seed + iteration * 1_000_000, temperature)
         cards = CardTable.load(current / "cards.json")
         shards = work / "shards"
         build(logs, shards, cards)
@@ -100,9 +101,11 @@ def main() -> None:
     parser.add_argument("--beta", type=float, default=0.5, help="AWR temperature: lower trusts advantages more")
     parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature while playing")
     parser.add_argument("--eval-games", type=int, default=100, help="evaluation seeds, each played from both seats")
+    parser.add_argument("--seed", type=int, default=SELFPLAY_SEED,
+                        help="seed base for self-play; give each run its own, e.g. 20000000 for a second run")
     args = parser.parse_args()
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
-        args.temperature, args.eval_games)
+        args.temperature, args.eval_games, args.seed)
 
 
 if __name__ == "__main__":

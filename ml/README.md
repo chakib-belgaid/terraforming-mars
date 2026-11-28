@@ -100,3 +100,19 @@ An iteration takes about 10 minutes on an M5.
 Each row is 200 games: 100 evaluation seeds, each played from both seats. On 1,000 fresh games
 (seeds from 3,000,000), imitation v2 wins 23.5% (-14.9 VP) and iteration 6 wins 43.2% (-3.4 VP)
 against the heuristic, and 100% (+73 VP) against random.
+
+A second run of 6 iterations from there (`--init runs/awr-1/iter-06 --seed 20000000`) flattened
+out. Its 200-game evaluations moved between 42.5% and 48.5%, within the noise of 200 games
+(standard error about 3.5 points). On the same 1,000 fresh games:
+
+| Model | Win rate vs heuristic | VP margin |
+| --- | --- | --- |
+| imitation v2 | 23.5% | -14.9 |
+| run 1, iteration 6 (`awr-1`) | 43.2% | -3.4 |
+| run 2, iteration 3 | 46.1% | -2.0 |
+| run 2, iteration 4 | 46.2% | -1.9 |
+| run 2, iteration 6 (`awr-2`) | 45.8% | -1.7 |
+
+The advantage is one game outcome minus the model's estimate, shared by all of a game's
+~280 decisions, so most of the signal for any single move is noise. That likely explains the
+plateau.
