@@ -45,10 +45,16 @@ export type Choice = {
   response?: InputResponse;
   /** Asks the follow-up decisions this choice needs and returns the complete answer. */
   resolve?: (ask: Ask) => Promise<InputResponse>;
+  /** The input the follow-up decisions answer. Set when `resolve` is. */
+  input?: PlayerInput;
 };
 
-/** Asks a policy to pick one of `choices` for the decision described by `prompt`, returning its index. */
-export type Ask = (prompt: string, choices: ReadonlyArray<Choice>) => Promise<number>;
+/**
+ * Asks a policy to pick one of `choices` for the decision described by `prompt`, returning its index.
+ *
+ * `input` is the engine input the choices answer, or a part of it.
+ */
+export type Ask = (prompt: string, choices: ReadonlyArray<Choice>, input: PlayerInput) => Promise<number>;
 
 /** Bounds on how many choices one decision may offer before it is split into smaller decisions. */
 export type ChoiceLimits = {
@@ -160,12 +166,12 @@ export function decide(
   if (choices.length === 0) {
     return Promise.reject(new Error(`No legal choices for ${input.type} "${prompt}"`));
   }
-  return pick(prompt, choices, ask);
+  return pick(prompt, choices, ask, input);
 }
 
 /* Asks `ask` to pick one of `choices`, unless only one is legal, and completes the picked choice. */
-async function pick(prompt: string, choices: ReadonlyArray<Choice>, ask: Ask): Promise<InputResponse> {
-  const index = choices.length === 1 ? 0 : await ask(prompt, choices);
+async function pick(prompt: string, choices: ReadonlyArray<Choice>, ask: Ask, input: PlayerInput): Promise<InputResponse> {
+  const index = choices.length === 1 ? 0 : await ask(prompt, choices, input);
   const choice = choices[index];
   if (choice === undefined) {
     throw new Error(`Policy chose ${index} of ${choices.length} choices`);
@@ -175,11 +181,16 @@ async function pick(prompt: string, choices: ReadonlyArray<Choice>, ask: Ask): P
 
 /* A single choice that defers the whole of `input` to follow-up decisions. */
 function deferred(label: string, input: PlayerInput, player: IPlayer, limits: ChoiceLimits): Choice {
-  return {label, resolve: (ask) => decide(input, player, ask, limits)};
+  return {label, input, resolve: (ask) => decide(input, player, ask, limits)};
 }
 
 /** Lists the legal choices for `input`. Inputs too large to list are offered as one choice with follow-up decisions. */
 export function expand(input: PlayerInput, player: IPlayer, limits: ChoiceLimits = DEFAULT_LIMITS): Array<Choice> {
+  return expandInput(input, player, limits).map((choice) =>
+    choice.response === undefined && choice.input === undefined ? {...choice, input} : choice);
+}
+
+function expandInput(input: PlayerInput, player: IPlayer, limits: ChoiceLimits): Array<Choice> {
   if (input instanceof SelectInitialCards) {
     return [{label: 'initial cards', resolve: (ask) => decideInitialCards(input, player, ask, limits)}];
   }
@@ -297,7 +308,7 @@ function expandOr(input: OrOptions, player: IPlayer, limits: ChoiceLimits): Arra
       if (choice.response !== undefined) {
         result.push({label, response: {type: 'or', index, response: choice.response}});
       } else {
-        result.push({label, resolve: async (ask) => ({type: 'or', index, response: await resolveChoice(choice, ask)})});
+        result.push({label, input: choice.input, resolve: async (ask) => ({type: 'or', index, response: await resolveChoice(choice, ask)})});
       }
     }
   }
@@ -313,7 +324,7 @@ function expandAnd(input: AndOptions, player: IPlayer, limits: ChoiceLimits): Ar
     }
     const total = amounts[0].max;
     if (total >= 1 && amounts.every((amount) => amount.min === 0 && amount.max === total)) {
-      return expandDistribution(amounts, total, limits);
+      return expandDistribution(input, amounts, total, limits);
     }
   }
   const expanded = input.options.map((option) => expand(option, player, limits));
@@ -356,7 +367,7 @@ function amountsLabel(amounts: ReadonlyArray<SelectAmount>, values: ReadonlyArra
  * Every engine input of this shape (gaining any mix of resources, spreading resources over cards)
  * rejects a split that does not add up to `total`.
  */
-function expandDistribution(amounts: ReadonlyArray<SelectAmount>, total: number, limits: ChoiceLimits): Array<Choice> {
+function expandDistribution(input: AndOptions, amounts: ReadonlyArray<SelectAmount>, total: number, limits: ChoiceLimits): Array<Choice> {
   const all = [...splits(total, amounts.map(() => total))];
   if (all.length <= limits.maxChoices) {
     return all.map((values) => ({label: amountsLabel(amounts, values), response: amountsResponse(values)}));
@@ -367,7 +378,7 @@ function expandDistribution(amounts: ReadonlyArray<SelectAmount>, total: number,
       const values = amounts.map(() => 0);
       for (let i = 0; i < total; i++) {
         const index = await ask(`${amountsLabel(amounts, values)}: add one more`,
-          amounts.map((amount, j) => ({label: `add ${titleText(amount.title)}`, response: {type: 'amount', amount: j}})));
+          amounts.map((amount, j) => ({label: `add ${titleText(amount.title)}`, response: {type: 'amount', amount: j}})), input);
         if (values[index] === undefined) {
           throw new Error(`Policy chose ${index} of ${amounts.length} choices`);
         }
@@ -422,7 +433,7 @@ function expandCards<T extends ICard>(input: SelectCard<T>, min: number, max: nu
     count += choose(cards.length, size);
   }
   if (count > limits.maxChoices) {
-    return [{label: 'cards (one at a time)', resolve: (ask) => pickCardsOneByOne(cards, min, upper, ask)}];
+    return [{label: 'cards (one at a time)', resolve: (ask) => pickCardsOneByOne(input, cards, min, upper, ask)}];
   }
   const result: Array<Choice> = [];
   for (let size = min; size <= upper; size++) {
@@ -434,7 +445,8 @@ function expandCards<T extends ICard>(input: SelectCard<T>, min: number, max: nu
 }
 
 /* Picks cards one decision at a time, offering to stop once `min` are picked. */
-async function pickCardsOneByOne(cards: ReadonlyArray<ICard>, min: number, max: number, ask: Ask): Promise<InputResponse> {
+async function pickCardsOneByOne(
+  input: PlayerInput, cards: ReadonlyArray<ICard>, min: number, max: number, ask: Ask): Promise<InputResponse> {
   const picked: Array<ICard> = [];
   let remaining = [...cards];
   while (picked.length < max) {
@@ -442,7 +454,7 @@ async function pickCardsOneByOne(cards: ReadonlyArray<ICard>, min: number, max: 
     if (picked.length >= min) {
       choices.push({label: 'done', response: cardsResponse([])});
     }
-    const index = choices.length === 1 ? 0 : await ask(`${cardsLabel(picked)}: pick another`, choices);
+    const index = choices.length === 1 ? 0 : await ask(`${cardsLabel(picked)}: pick another`, choices, input);
     if (index === remaining.length) {
       break;
     }
@@ -467,7 +479,7 @@ async function decideInitialCards(input: SelectInitialCards, player: IPlayer, as
   for (const option of input.options) {
     if (option === input.inputs.project && option instanceof SelectCard) {
       const choices = expandCards(option, option.config.min, Math.min(option.config.max, maxProjects), limits);
-      responses.push(await pick(titleText(option.title), choices, ask));
+      responses.push(await pick(titleText(option.title), choices, ask, option));
       continue;
     }
     const response = await decide(option, player, ask, limits);
@@ -548,7 +560,7 @@ function expandResources(input: SelectResources, limits: ChoiceLimits): Array<Ch
       const units = {...Units.EMPTY};
       for (let i = 0; i < input.count; i++) {
         const index = await ask(`resources ${formatUnits(units)}: pick another`,
-          Units.keys.map((key) => ({label: `add ${key}`, response: {type: 'resource', resource: key}})));
+          Units.keys.map((key) => ({label: `add ${key}`, response: {type: 'resource', resource: key}})), input);
         const key = Units.keys[index];
         if (key === undefined) {
           throw new Error(`Policy chose ${index} of ${Units.keys.length} choices`);

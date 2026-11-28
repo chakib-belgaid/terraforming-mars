@@ -1,6 +1,10 @@
 import {Color} from '@/common/Color';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {SeededRandom} from '@/common/utils/Random';
+import {IGame} from '@/server/IGame';
+import {IPlayer} from '@/server/IPlayer';
+import {PlayerInput} from '@/server/PlayerInput';
+import {Choice} from './Choices';
 
 /**
  * Creates a generator for integer `seed`, distinct for each seed.
@@ -34,10 +38,20 @@ export type Decision = {
   observation?: unknown;
 };
 
+/** Engine objects behind a decision, for policies that run in the same process. */
+export type DecisionContext = {
+  game: IGame;
+  player: IPlayer;
+  /** The input `choices` answer, or the part of it being decided now. */
+  input: PlayerInput;
+  /** The same choices as `Decision.choices`, with the engine-side detail. */
+  choices: ReadonlyArray<Choice>;
+};
+
 /** A decision maker for one seat. */
 export interface IPolicy {
   /** Picks the index of one of `decision.choices`. */
-  choose(decision: Decision): number | Promise<number>;
+  choose(decision: Decision, context: DecisionContext): number | Promise<number>;
 }
 
 /** Policy that picks uniformly at random, reproducibly for a given seed. */

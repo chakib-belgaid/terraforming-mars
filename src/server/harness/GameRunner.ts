@@ -21,6 +21,8 @@ export type HarnessGameConfig = {
   limits?: ChoiceLimits;
   /** Games still running after this many decisions are abandoned. */
   maxDecisions?: number;
+  /** Games still running after this many generations are abandoned, e.g. when every player stalls. */
+  maxGenerations?: number;
   /**
    * Times one input may be answered with a rejected response before the game is abandoned.
    *
@@ -130,6 +132,7 @@ export async function runGame(
   const game = createGame(config, policies.length);
   const limits = config.limits ?? DEFAULT_LIMITS;
   const maxDecisions = config.maxDecisions ?? 20000;
+  const maxGenerations = config.maxGenerations ?? 50;
   const maxRejections = config.maxRejections ?? 5;
   const result: GameResult = {
     gameId: game.id,
@@ -157,9 +160,13 @@ export async function runGame(
         result.abandonReason = `Exceeded ${maxDecisions} decisions`;
         break;
       }
+      if (game.generation > maxGenerations) {
+        result.abandonReason = `Exceeded ${maxGenerations} generations`;
+        break;
+      }
       resetTableauCardState(player);
       let asked = false;
-      const response = await decide(input, player, async (prompt, choices) => {
+      const response = await decide(input, player, async (prompt, choices, part) => {
         asked = true;
         const decision: Decision = {
           gameId: game.id,
@@ -171,7 +178,7 @@ export async function runGame(
           choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
           observation: config.observe ? Server.getPlayerModel(player) : undefined,
         };
-        const choice = await policies[seat].choose(decision);
+        const choice = await policies[seat].choose(decision, {game, player, input: part, choices});
         onDecision?.(decision, choice);
         return choice;
       }, limits, rejected);

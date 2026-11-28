@@ -50,6 +50,13 @@ describe('GameRunner', () => {
     expect(b.players).not.deep.eq(a.players);
   });
 
+  it('abandons games that run too long', async () => {
+    const result = await runGame({seed: 1, maxGenerations: 1}, [new RandomPolicy(1), new RandomPolicy(2)]);
+
+    expect(result.finished).is.false;
+    expect(result.abandonReason).eq('Exceeded 1 generations');
+  });
+
   it('includes the player view when observing', async () => {
     let observation: unknown;
     await runGame({seed: 3, observe: true, maxDecisions: 1}, [new RandomPolicy(1), new RandomPolicy(2)], (decision) => {

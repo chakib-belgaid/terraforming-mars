@@ -5,6 +5,7 @@ import {GameOptions} from '@/server/game/GameOptions';
 import {installHarnessEnvironment} from './Environment';
 import {GameResult, runGame} from './GameRunner';
 import {FirstChoicePolicy, IPolicy, RandomPolicy} from './Policy';
+import {HeuristicPolicy} from './HeuristicPolicy';
 import {StdioConnection, StdioPolicy} from './StdioPolicy';
 
 const USAGE = `Plays Terraforming Mars games in memory for bots and self-play.
@@ -13,7 +14,8 @@ Usage: npx tsx src/server/harness/cli.ts [options]
 
   --games N         Games to play (default 1)
   --seed N          Seed of the first game; game i uses seed + i (default 1)
-  --seats LIST      One policy per seat: random, first or stdio (default random,random)
+  --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE or stdio
+                    (default random,random). NOISE adds up to that many M€ of jitter per choice.
   --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera)
   --draft           Use the draft variant
   --observe         Include each player's full game view in every decision
@@ -77,16 +79,18 @@ async function main() {
   const started = Date.now();
   for (let i = 0; i < games; i++) {
     const seed = firstSeed + i;
-    const policies: Array<IPolicy> = seats.map((kind, seat) => {
+    const policies: Array<IPolicy> = seats.map((seatSpec, seat) => {
+      const [kind, parameter] = seatSpec.split(':');
       switch (kind) {
       case 'random': return new RandomPolicy(seed * 31 + seat);
       case 'first': return new FirstChoicePolicy();
+      case 'heuristic': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0));
       case 'stdio':
         if (connection === undefined) {
           throw new Error('unreachable');
         }
         return new StdioPolicy(connection, seat);
-      default: throw new Error(`Unknown policy ${kind}`);
+      default: throw new Error(`Unknown policy ${seatSpec}`);
       }
     });
     const result = await runGame({seed, gameOptions, observe: values.observe}, policies, (decision, choice) => {
@@ -106,7 +110,14 @@ async function main() {
   const average = (f: (r: GameResult) => number) => finished.length === 0 ? 0 : finished.reduce((acc, r) => acc + f(r), 0) / finished.length;
   const rejections = results.reduce((acc, r) => acc + r.rejections.length, 0);
   const seconds = (Date.now() - started) / 1000;
+  const seatLines = seats.map((seatSpec, seat) => {
+    const wins = finished.filter((r) => r.winners.includes(r.players[seat].color)).length;
+    const vp = average((r) => r.players[seat].victoryPoints);
+    const rate = finished.length === 0 ? 0 : 100 * wins / finished.length;
+    return `seat ${seat} (${seatSpec}): won ${wins} (${rate.toFixed(0)}%), average VP ${vp.toFixed(1)}`;
+  });
   console.error([
+    ...seatLines,
     `games ${results.length}, finished ${finished.length}, rejected responses ${rejections}`,
     `average generations ${average((r) => r.generation).toFixed(1)}, decisions ${average((r) => r.decisions).toFixed(0)}`,
     `${seconds.toFixed(1)}s total, ${(seconds / Math.max(results.length, 1)).toFixed(2)}s per game`,
