@@ -179,5 +179,21 @@ restart). Each decision goes to the model service; if it cannot answer, the buil
 heuristic decides instead, so a bot seat never blocks the game. Without `TMBOT_URL` nothing
 changes. `TMBOT_DELAY_MS` adds a pause between bot moves.
 
+### With Docker
+
+The container reaches a model served on the Mac through `host.docker.internal`. Set the URL in a
+compose override (for instance the git-excluded `docker-compose.override.yml`):
+
+```yaml
+services:
+  terraforming-mars:
+    environment:
+      TMBOT_URL: http://host.docker.internal:8765
+```
+
+then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db` volume. The model
+service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
+play with the heuristic.
+
 The model is strongest where it was trained: 2-player games with Corporate Era, optionally
 Prelude, Venus, Colonies and Turmoil.
