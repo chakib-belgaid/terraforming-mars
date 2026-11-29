@@ -85,3 +85,24 @@ Three league runs from `gae-2`, 3 rounds each, identical except λ and the seed 
 λ 0.6 and λ 0.8 tie when played directly (48.6% for 0.6, -0.1 VP, 999 games), and both beat
 0.95 and 0.99. Crediting a move mostly with the value change over the next few decisions
 learns faster than crediting it with the distant result. λ 0.8 is used from here on.
+
+### 5. Base game, λ 0.8 (`runs/base-3`, done 04:15)
+
+6 league rounds from the λ 0.8 arm's round 3, λ 0.8, otherwise as before.
+
+| Round | vs heuristic (200) | VP | vs start (200) | VP |
+| --- | --- | --- | --- | --- |
+| 0 | 66.5% | +9.0 | | |
+| 1 | 69.5% | +9.5 | 53.0% | +0.8 |
+| 2 | 69.5% | +10.1 | 56.5% | +2.8 |
+| 3 | 72.0% | +11.6 | 57.8% | +5.0 |
+| 4 | 77.0% | +12.3 | 63.0% | +6.3 |
+| 5 | 76.0% | +12.6 | 65.0% | +7.4 |
+| 6 | 77.0% | +12.7 | 63.5% | +7.6 |
+
+Confirmed on 1,000 fresh games, round 6 (`models/base-3`):
+
+| Opponent | Win rate | VP margin |
+| --- | --- | --- |
+| heuristic | **74.2%** | +13.8 |
+| `gae-2` (tonight's starting model) | **73.0%** | +12.9 |
