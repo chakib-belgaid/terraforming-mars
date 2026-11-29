@@ -154,6 +154,27 @@ An overnight series of runs (see [NIGHT_REPORT.md](NIGHT_REPORT.md)) found λ 0.
 0.95, and model size not a bottleneck. It ended with `models/exp-1`, which wins 79.3% against the
 heuristic in the base game and 65.7% with Prelude, Venus, Colonies and Turmoil (1,000 games each).
 
+### Three players with the draft
+
+`exp-1` trained only at two-player tables without the draft. `--players` and `--draft` (on
+`tmbot.rl`, `tmbot.selfplay` and `tmbot.play`) train and evaluate at other tables; the model takes
+every seat in turn and the opponent fills the others, so parity is one win in `players`.
+
+```bash
+uv run python -m tmbot.rl --init models/exp-1 --out runs/p3-1 --iterations 8 --lam 0.8 --normalize \
+    --beta 1.0 --league --seed 120000000 --expansions corpera,prelude,prelude2 --players 3 --draft
+```
+
+At three drafted players with Corporate Era, Prelude and Prelude 2 (parity 33%):
+
+| Model | vs two heuristics (600 games) | vs two `exp-1` (2,700 games) |
+| --- | --- | --- |
+| `exp-1` | 47.7% (-0.7 VP) | parity |
+| iteration 8 (`p3-1`) | **65.2% (+4.8 VP)** | **55.2% (+1.5 VP)** |
+
+Both columns use seeds the run never saw (from 3,000,000 and 3,100,000). The margin is against
+the best other player.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
