@@ -172,9 +172,10 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, default=256)
     parser.add_argument("--init", type=Path, help="start from this saved model")
     parser.add_argument("--awr-beta", type=float, help="train by advantage-weighted regression with this temperature")
+    parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
     args = parser.parse_args()
     train(args.shards, args.out, args.epochs, args.batch_size, args.lr, dim=args.dim, hidden=args.hidden,
-          init=args.init, awr_beta=args.awr_beta)
+          init=args.init, awr_beta=args.awr_beta, normalize_advantages=args.normalize)
 
 
 if __name__ == "__main__":

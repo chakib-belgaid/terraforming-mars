@@ -35,7 +35,7 @@ OPPONENTS = ("self", "heuristic", "heuristic:4")
 
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
-             opponents: Sequence[str] = OPPONENTS) -> list[Path]:
+             opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera") -> list[Path]:
     """Plays `games` games in `workers` processes, cycling through `opponents`; returns the logs."""
     out_dir.mkdir(parents=True, exist_ok=True)
     per_worker = -(-games // workers)
@@ -51,6 +51,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         processes.append(subprocess.Popen([
             sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
             "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
+            "--expansions", expansions,
         ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
         paths.append(path)
     for process in processes:
@@ -62,7 +63,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
 
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
         beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 1.0,
-        normalize: bool = False, league: bool = False) -> list[dict[str, float]]:
+        normalize: bool = False, league: bool = False, expansions: str = "corpera") -> list[dict[str, float]]:
     """Runs the loop. With `league`, earlier checkpoints of this run join the opponents, and each
     new model is also scored head to head against the run's starting model."""
     out.mkdir(parents=True, exist_ok=True)
@@ -72,7 +73,7 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         shutil.copytree(init, current)
     history = []
     start = current
-    baseline = evaluate(current, eval_games)
+    baseline = evaluate(current, eval_games, expansions=expansions)
     print(f"iteration 0 (start): {baseline}", flush=True)
     history.append({"iteration": 0, **baseline})
     with history_path.open("a") as f:
@@ -85,7 +86,7 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
             past = sorted(out.glob("iter-*"))[:-1][-3:] or [start]
             opponents = ["self", "heuristic", *(f"model:{p}" for p in past)]
         logs = generate(current, work / "raw", games, workers,
-                        seed + iteration * 1_000_000, temperature, opponents)
+                        seed + iteration * 1_000_000, temperature, opponents, expansions)
         cards = CardTable.load(current / "cards.json")
         shards = work / "shards"
         build(logs, shards, cards, lam=lam)
@@ -93,9 +94,9 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         nxt = out / f"iter-{iteration:02d}"
         train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05,
               normalize_advantages=normalize)
-        metrics = evaluate(nxt, eval_games)
+        metrics = evaluate(nxt, eval_games, expansions=expansions)
         if league:
-            versus_start = evaluate(nxt, eval_games, opponent=f"model:{start}")
+            versus_start = evaluate(nxt, eval_games, opponent=f"model:{start}", expansions=expansions)
             metrics.update({"vs_start_win_rate": versus_start["win_rate"], "vs_start_margin": versus_start["margin"]})
         print(f"iteration {iteration}: {metrics}", flush=True)
         history.append({"iteration": iteration, **metrics})
@@ -123,11 +124,12 @@ def main() -> None:
     parser.add_argument("--lam", type=float, default=1.0,
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
     parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
+    parser.add_argument("--expansions", default="corpera", help="expansions for self-play and evaluation")
     parser.add_argument("--league", action="store_true",
                         help="also play recent checkpoints of this run, and score each model against the start")
     args = parser.parse_args()
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
-        args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league)
+        args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions)
 
 
 if __name__ == "__main__":
