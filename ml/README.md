@@ -196,6 +196,15 @@ Iteration 8 (`p345-1`), drafted with Corporate Era, Prelude and Prelude 2, 200 u
 
 The heuristic columns share seeds from 3,000,000; the head-to-head uses seeds from 3,200,000.
 
+`p345-1` funds an award in about 0.3% of the decisions that offer one, and lost a game against LLM
+players by one point after passing its last generation with 70 M€ and an award it led still open.
+Rules over its picks (fund an award it leads once about three generations are left; in the last
+generation, take points instead of passing) made it weaker: 66.4% instead of 73.4% at three players
+against two heuristics on the same 600 games. Spending alone (72.8%) and awards only in the
+estimated last generation (71.7%) did not help either. In 30 logged games the award rule fired 29
+times, mostly one to seven generations before the end, and the estimate of generations left ran
+about one generation short. The rules are on the local branch `experiment/scoring-rules`.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
