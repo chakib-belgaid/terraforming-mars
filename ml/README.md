@@ -173,6 +173,16 @@ heuristic in the base game and 65.7% with Prelude, Venus, Colonies and Turmoil (
 3. Create a game at http://localhost:8090/new-game and name any seat `tmbot` (any name
    starting with "tmbot" works). That seat plays itself.
 
+To hand a seat of a game that already exists to the bot, use that seat's player link:
+
+```bash
+cd ml && uv run python -m tmbot.seat "http://localhost:8080/player?id=p1234abcd"
+```
+
+or open `http://localhost:8080/api/tmbot?id=p1234abcd` in a browser. Add `--release` (or
+`&release=true`) to give the seat back. Assignments are saved in `db/tmbot-seats.json`, so they
+survive restarts (in Docker, that file is in the `tm-db` volume).
+
 `src/server/bots/BotDriver.ts` drives bot seats inside the game server: after a player's input,
 after game creation, and on the clients' regular polls (which also resumes bots after a
 restart). Each decision goes to the model service; if it cannot answer, the built-in

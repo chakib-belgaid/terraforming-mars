@@ -1,4 +1,7 @@
 import {expect} from 'chai';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
@@ -28,9 +31,28 @@ const unreachable = (async () => {
 describe('BotDriver', () => {
   it('recognizes bot seats by name', () => {
     const [, human, bot] = newGame();
+    const driver = new BotDriver('http://model', 0, unreachable);
 
-    expect(BotDriver.isBot(bot)).is.true;
-    expect(BotDriver.isBot(human)).is.false;
+    expect(driver.isBot(bot)).is.true;
+    expect(driver.isBot(human)).is.false;
+  });
+
+  it('plays a seat assigned to it, and remembers the assignment', async () => {
+    const human = new Player('alice', 'red', false, 0, 'p-red-assign');
+    const other = new Player('bob', 'green', false, 0, 'p-green-assign');
+    const game = Game.newInstance('g-assign', [human, other], human, 's-assign', {}, new SeededRandom(0.5));
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
+    const driver = new BotDriver('http://model', 0, unreachable, file);
+
+    driver.assign(other);
+    await driver.play(game);
+
+    expect(other.getWaitingFor()).is.undefined;
+    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
+    expect(new BotDriver('http://model', 0, unreachable, file).isBot(other)).is.true;
+
+    driver.release(other);
+    expect(new BotDriver('http://model', 0, unreachable, file).isBot(other)).is.false;
   });
 
   it('does nothing without a model service', async () => {

@@ -1,7 +1,10 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
 import {PlayerInput} from '@/server/PlayerInput';
 import {Phase} from '@/common/Phase';
+import {PlayerId} from '@/common/Types';
 import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
@@ -19,27 +22,76 @@ const ERROR_LOG_INTERVAL_MS = 60_000;
 type Fetch = typeof fetch;
 
 /**
- * Plays the seats of players whose name starts with "tmbot", using a trained model.
+ * Plays bot seats with a trained model: seats whose player name starts with "tmbot", and seats
+ * handed to the bot with `assign` (the `api/tmbot` route).
  *
  * Active only when the `TMBOT_URL` environment variable names a model service (see
  * ml/tmbot/serve.py). When the service cannot answer, the built-in heuristic decides instead,
  * so a bot seat never blocks the game. Routes call `wake` with the live game after anything
- * that may hand a bot a decision.
+ * that may hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
+ * (default db/tmbot-seats.json), so they survive restarts.
  */
 export class BotDriver {
-  public static readonly INSTANCE = new BotDriver(process.env.TMBOT_URL, Number(process.env.TMBOT_DELAY_MS ?? 0));
+  public static readonly INSTANCE = new BotDriver(
+    process.env.TMBOT_URL,
+    Number(process.env.TMBOT_DELAY_MS ?? 0),
+    fetch,
+    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'));
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
   private readonly fallback = new HeuristicPolicy();
   private step = 0;
   private lastServiceError = 0;
+  /** Player ids of seats handed to the bot. */
+  private readonly seats: Set<PlayerId>;
 
   constructor(
     private readonly url: string | undefined,
     private readonly delayMs: number = 0,
     private readonly fetchFn: Fetch = fetch,
-  ) {}
+    private readonly seatsFile: string | undefined = undefined,
+  ) {
+    this.seats = new Set(this.readSeats());
+  }
+
+  private readSeats(): Array<PlayerId> {
+    if (this.seatsFile === undefined || !fs.existsSync(this.seatsFile)) {
+      return [];
+    }
+    try {
+      const ids: unknown = JSON.parse(fs.readFileSync(this.seatsFile, 'utf8'));
+      return Array.isArray(ids) ? ids.filter((id): id is PlayerId => typeof id === 'string' && id.startsWith('p')) : [];
+    } catch (err) {
+      console.warn(`tmbot: cannot read ${this.seatsFile}`, err);
+      return [];
+    }
+  }
+
+  private writeSeats(): void {
+    if (this.seatsFile === undefined) {
+      return;
+    }
+    try {
+      fs.mkdirSync(path.dirname(this.seatsFile), {recursive: true});
+      fs.writeFileSync(this.seatsFile, JSON.stringify([...this.seats], undefined, 1));
+    } catch (err) {
+      console.warn(`tmbot: cannot write ${this.seatsFile}`, err);
+    }
+  }
+
+  /** Hands `player`'s seat to the bot, which starts playing it at once. */
+  public assign(player: IPlayer): void {
+    this.seats.add(player.id);
+    this.writeSeats();
+    this.wake(player.game);
+  }
+
+  /** Gives `player`'s seat back to a person. Seats named "tmbot..." stay with the bot. */
+  public release(player: IPlayer): void {
+    this.seats.delete(player.id);
+    this.writeSeats();
+  }
 
   /** True when bot seats are played. */
   public get enabled(): boolean {
@@ -47,13 +99,13 @@ export class BotDriver {
   }
 
   /** True when `player`'s seat belongs to the bot. */
-  public static isBot(player: IPlayer): boolean {
-    return /^tmbot/i.test(player.name);
+  public isBot(player: IPlayer): boolean {
+    return /^tmbot/i.test(player.name) || this.seats.has(player.id);
   }
 
   /** Starts playing every bot seat in `game` that has a decision to make, and returns at once. */
   public wake(game: IGame): void {
-    if (!this.enabled || !game.players.some(BotDriver.isBot)) {
+    if (!this.enabled || !game.players.some((p) => this.isBot(p))) {
       return;
     }
     if (this.running.has(game.id)) {
@@ -73,7 +125,7 @@ export class BotDriver {
       if (game.phase === Phase.END) {
         return;
       }
-      const player = game.players.find((p) => BotDriver.isBot(p) && p.getWaitingFor() !== undefined);
+      const player = game.players.find((p) => this.isBot(p) && p.getWaitingFor() !== undefined);
       const input = player?.getWaitingFor();
       if (player === undefined || input === undefined) {
         if (this.again.has(game.id)) {
