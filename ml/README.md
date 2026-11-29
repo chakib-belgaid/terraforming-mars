@@ -142,3 +142,14 @@ result with weight `lam`. These advantages are smaller (standard deviation about
 On the same 1,000 fresh games as above, iteration 3 wins 52.8% (+2.0 VP), iteration 5 57.8%
 (+4.3 VP) and iteration 6 (`gae-1`) **61.4% (+5.5 VP)** against the heuristic, which it now
 beats. Per-move credit broke the plateau where whole-game credit had stalled at about 46%.
+
+### League self-play, λ and expansions
+
+`--league` adds the run's recent checkpoints to the self-play opponents and scores each new model
+head to head against the run's start (`vs_start_*`), which keeps measuring progress once the
+heuristic is beaten. `--expansions` sets the expansions for self-play and evaluation, and
+`tmbot.play --opponent model:PATH` plays one saved model against another.
+
+An overnight series of runs (see [NIGHT_REPORT.md](NIGHT_REPORT.md)) found λ 0.6-0.8 better than
+0.95, and model size not a bottleneck. It ended with `models/exp-1`, which wins 79.3% against the
+heuristic in the base game and 65.7% with Prelude, Venus, Colonies and Turmoil (1,000 games each).
