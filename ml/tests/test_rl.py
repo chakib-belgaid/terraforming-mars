@@ -55,6 +55,17 @@ def test_saved_model_opponents(tiny_model, tmp_path):
     assert metrics["games"] + metrics["abandoned"] == 4
 
 
+def test_three_player_drafted_games(tiny_model, tmp_path):
+    from tmbot.play import evaluate
+    log = tmp_path / "three.jsonl.gz"
+    assert play(tiny_model, 3, 7_000_040, "heuristic", log, players=3, draft=True) == 3
+    rows = list(samples([log]))
+    assert len({decision["color"] for decision, _, _ in rows}) == 3, "the model took each seat once"
+    assert any("pass the rest" in decision["prompt"] for decision, _, _ in rows), "the games were drafted"
+    metrics = evaluate(tiny_model, 1, seed=7_000_050, players=3, draft=True)
+    assert metrics["games"] + metrics["abandoned"] == 3
+
+
 def test_awr_weights():
     assert awr_weights(np.zeros(3), None) is None
     weights = awr_weights(np.array([-1.0, 0.0, 1.0, 5.0]), 0.5)

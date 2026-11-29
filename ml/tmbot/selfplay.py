@@ -21,7 +21,7 @@ import numpy as np
 from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
 from tmbot.harness import Harness
 from tmbot.model import PolicyValueNet, load, to_mx
-from tmbot.play import opponent_seat
+from tmbot.play import opponent_seat, seatings
 
 
 class RecordingPolicy:
@@ -57,27 +57,32 @@ class RecordingPolicy:
 
 
 def play(model_dir: Path, games: int, seed: int, opponent: str, out_path: Path,
-         temperature: float = 1.0, expansions: str = "corpera") -> int:
-    """Plays `games` games and writes the log; against another policy the model takes each seat for half."""
+         temperature: float = 1.0, expansions: str = "corpera", players: int = 2, draft: bool = False) -> int:
+    """Plays `games` games and writes the log.
+
+    Against another policy, the model takes each seat for an equal share of the games and the
+    opponent fills every other seat.
+    """
     model, cards = load(model_dir)
     finished = 0
     with gzip.open(out_path, "wt") as log:
         policy = RecordingPolicy(model, StateEncoder(cards), ChoiceEncoder(cards), log, temperature, seed)
         if opponent == "self":
-            sessions = [(["stdio", "stdio"], {0: policy, 1: policy}, games, seed)]
+            sessions = [(["stdio"] * players, {seat: policy for seat in range(players)}, games, seed)]
         else:
             other_seat, other_policy = opponent_seat(opponent)
-            half = games // 2
-            first = {0: policy} if other_policy is None else {0: policy, 1: other_policy}
-            second = {1: policy} if other_policy is None else {1: policy, 0: other_policy}
-            sessions = [
-                (["stdio", other_seat], first, half, seed),
-                ([other_seat, "stdio"], second, games - half, seed + half),
-            ]
+            sessions = []
+            first_seed = seed
+            for table, (seats, policies, _) in enumerate(seatings(players, other_seat, policy, other_policy)):
+                # The remainder goes to the last tables, as the two-seat split always did.
+                count = games // players + (1 if table >= players - games % players else 0)
+                sessions.append((seats, policies, count, first_seed))
+                first_seed += count
         for seats, policies, count, first_seed in sessions:
             if count <= 0:
                 continue
-            with Harness(seats=seats, games=count, seed=first_seed, expansions=(expansions,), observe=True) as harness:
+            with Harness(seats=seats, games=count, seed=first_seed, expansions=(expansions,), draft=draft,
+                         observe=True) as harness:
                 for result in harness.play(policies):
                     log.write(json.dumps({"type": "result", "result": result}) + "\n")
                     finished += bool(result["finished"])
@@ -94,11 +99,14 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--expansions", default="corpera")
+    parser.add_argument("--players", type=int, default=2)
+    parser.add_argument("--draft", action="store_true", help="use the draft variant")
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu",
                         help="batch-1 inference is usually faster on the CPU when many workers share the GPU")
     args = parser.parse_args()
     mx.set_default_device(mx.cpu if args.device == "cpu" else mx.gpu)
-    play(args.model, args.games, args.seed, args.opponent, args.out, args.temperature, args.expansions)
+    play(args.model, args.games, args.seed, args.opponent, args.out, args.temperature, args.expansions,
+         args.players, args.draft)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 
     python -m tmbot.play models/imitation --games 100 --opponent heuristic
     python -m tmbot.play models/gae-1 --games 100 --opponent model:models/awr-2
+    python -m tmbot.play models/exp-1 --players 3 --draft --expansions corpera,prelude,prelude2
 
-The model plays each seed from both seats, so first-player advantage cancels out. Evaluation
+The model plays each seed from every seat, so first-player advantage cancels out. Evaluation
 seeds start at 1,000,000, away from the seeds used to generate training data.
 """
 
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import mlx.core as mx
 import numpy as np
@@ -68,27 +69,42 @@ def opponent_seat(opponent: str) -> tuple[str, ModelPolicy | None]:
     return opponent, None
 
 
+def seatings(players: int, other_seat: str, policy: Callable[[Mapping[str, Any]], int],
+             other_policy: Callable[[Mapping[str, Any]], int] | None) -> list[tuple[list[str], dict[int, Any], int]]:
+    """One table per seat the model can take, with the opponent in every other seat.
+
+    Each table is the harness seats, the Python policy per stdio seat, and the model's seat.
+    """
+    tables = []
+    for model_seat in range(players):
+        seats = ["stdio" if seat == model_seat else other_seat for seat in range(players)]
+        policies = {model_seat: policy}
+        if other_policy is not None:
+            policies.update({seat: other_policy for seat in range(players) if seat != model_seat})
+        tables.append((seats, policies, model_seat))
+    return tables
+
+
 def evaluate(model_dir: Path, games: int = 100, opponent: str = "heuristic", expansions: str = "corpera",
-             seed: int = EVAL_SEED) -> dict[str, float]:
-    """Plays `games` seeds from each seat; returns the model's win rate and average VP margin."""
+             seed: int = EVAL_SEED, players: int = 2, draft: bool = False) -> dict[str, float]:
+    """Plays `games` seeds from each seat, the opponent taking every other seat.
+
+    Returns the model's win share (1 / `players` is parity) and its average VP margin over the best opponent.
+    """
     policy = model_policy(model_dir)
     other_seat, other_policy = opponent_seat(opponent)
     wins = margin = played = abandoned = 0.0
-    for model_seat in (0, 1):
-        seats = ["stdio", other_seat] if model_seat == 0 else [other_seat, "stdio"]
-        policies = {model_seat: policy}
-        if other_policy is not None:
-            policies[1 - model_seat] = other_policy
-        with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), observe=True) as harness:
+    for seats, policies, model_seat in seatings(players, other_seat, policy, other_policy):
+        with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), draft=draft, observe=True) as harness:
             for result in harness.play(policies):
                 if not result["finished"]:
                     abandoned += 1
                     continue
                 me = result["players"][model_seat]
-                other = result["players"][1 - model_seat]
+                best_other = max(p["victoryPoints"] for i, p in enumerate(result["players"]) if i != model_seat)
                 played += 1
                 wins += 1 / len(result["winners"]) if me["color"] in result["winners"] else 0
-                margin += me["victoryPoints"] - other["victoryPoints"]
+                margin += me["victoryPoints"] - best_other
         mx.clear_cache()
     return {"games": played, "win_rate": wins / max(played, 1), "margin": margin / max(played, 1), "abandoned": abandoned}
 
@@ -100,8 +116,10 @@ def main() -> None:
     parser.add_argument("--opponent", default="heuristic", help="a harness policy, or model:PATH for a saved model")
     parser.add_argument("--expansions", default="corpera")
     parser.add_argument("--seed", type=int, default=EVAL_SEED, help="first evaluation seed")
+    parser.add_argument("--players", type=int, default=2, help="players per game; the opponent fills every other seat")
+    parser.add_argument("--draft", action="store_true", help="use the draft variant")
     args = parser.parse_args()
-    metrics = evaluate(args.model, args.games, args.opponent, args.expansions, args.seed)
+    metrics = evaluate(args.model, args.games, args.opponent, args.expansions, args.seed, args.players, args.draft)
     print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
 
 
