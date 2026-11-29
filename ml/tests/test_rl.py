@@ -66,6 +66,19 @@ def test_three_player_drafted_games(tiny_model, tmp_path):
     assert metrics["games"] + metrics["abandoned"] == 3
 
 
+def test_other_boards():
+    from tmbot.harness import Harness
+    milestones = set()
+
+    def first_choice(decision):
+        milestones.update(m["name"] for m in decision["observation"]["milestones"])
+        return 0
+
+    with Harness(seats=["stdio", "heuristic"], seed=7_000_080, board="amazonis planitia", observe=True) as harness:
+        list(harness.play({0: first_choice}))
+    assert milestones == {"Terran", "Landshaper", "Merchant3", "Sponsor", "Lobbyist"}
+
+
 def test_mixed_table_sizes(tiny_model, tmp_path):
     from tmbot.rl import evaluate_tables, generate
     logs = generate(tiny_model, tmp_path, games=2, workers=2, first_seed=7_000_060, temperature=1.0,

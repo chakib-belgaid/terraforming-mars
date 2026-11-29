@@ -3,6 +3,7 @@ import * as zlib from 'zlib';
 import {Writable} from 'stream';
 import {parseArgs} from 'util';
 import {DEFAULT_EXPANSIONS} from '@/common/cards/GameModule';
+import {BoardName} from '@/common/boards/BoardName';
 import {GameOptions} from '@/server/game/GameOptions';
 import {installHarnessEnvironment} from './Environment';
 import {GameResult, runGame} from './GameRunner';
@@ -19,6 +20,7 @@ Usage: npx tsx src/server/harness/cli.ts [options]
   --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE or stdio
                     (default random,random). NOISE adds up to that many M€ of jitter per choice.
   --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera)
+  --board NAME      Board to play on, e.g. tharsis or "amazonis planitia" (default tharsis)
   --draft           Use the draft variant
   --observe         Include a compact view of the game, as the deciding player sees it, in every decision
   --observe-full    Include the web client's full view instead (about 24 KB per decision)
@@ -44,6 +46,14 @@ function expansionsFrom(list: string): GameOptions['expansions'] {
   return expansions;
 }
 
+function boardFrom(name: string): BoardName {
+  const board = Object.values(BoardName).find((b) => b === name);
+  if (board === undefined) {
+    throw new Error(`Unknown board ${name}. Known: ${Object.values(BoardName).join(', ')}`);
+  }
+  return board;
+}
+
 function openLog(path: string): Writable {
   const file = fs.createWriteStream(path);
   if (!path.endsWith('.gz')) {
@@ -61,6 +71,7 @@ async function main() {
       'seed': {type: 'string', default: '1'},
       'seats': {type: 'string', default: 'random,random'},
       'expansions': {type: 'string', default: 'corpera'},
+      'board': {type: 'string', default: BoardName.THARSIS},
       'draft': {type: 'boolean', default: false},
       'observe': {type: 'boolean', default: false},
       'observe-full': {type: 'boolean', default: false},
@@ -85,6 +96,7 @@ async function main() {
   const firstSeed = Number(values.seed);
   const gameOptions: Partial<GameOptions> = {
     expansions: expansionsFrom(values.expansions),
+    boardName: boardFrom(values.board),
     draftVariant: values.draft,
   };
   const log = values.log === undefined ? undefined : openLog(values.log);

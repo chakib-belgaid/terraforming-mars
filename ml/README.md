@@ -205,6 +205,23 @@ estimated last generation (71.7%) did not help either. In 30 logged games the aw
 times, mostly one to seven generations before the end, and the estimate of generations left ran
 about one generation short. The rules are on the local branch `experiment/scoring-rules`.
 
+### Other boards
+
+Training and the tables above use Tharsis, the harness default. `--board` picks another board for
+`tmbot.play`, e.g. `--board "amazonis planitia"`. `p345-1` at two players against the heuristic,
+drafted, on the same 200 seeds from 3,000,000:
+
+| Board | Win rate (parity 50%) | Margin |
+| --- | --- | --- |
+| Tharsis | **87.7%** | +21.5 VP |
+| Amazonis Planitia | 42.6% | -3.2 VP |
+| Elysium | 41.6% | -4.2 VP |
+| Hellas | 35.7% | -5.4 VP |
+
+It loses to the heuristic on every board it was not trained on. Each board has its own map,
+milestones and awards. On Amazonis Planitia it also lost 139 to 206 against a human, after funding
+two of the three awards that the human won.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
