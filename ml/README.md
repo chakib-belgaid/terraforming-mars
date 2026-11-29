@@ -207,8 +207,8 @@ about one generation short. The rules are on the local branch `experiment/scorin
 
 ### Other boards
 
-Training and the tables above use Tharsis, the harness default. `--board` picks another board for
-`tmbot.play`, e.g. `--board "amazonis planitia"`. `p345-1` at two players against the heuristic,
+Training and the tables above use Tharsis, the harness default. `--boards` picks another board for
+`tmbot.play`, e.g. `--boards "amazonis planitia"`, or several that the seeds take in turn. `p345-1` at two players against the heuristic,
 drafted, on the same 200 seeds from 3,000,000:
 
 | Board | Win rate (parity 50%) | Margin |
@@ -224,7 +224,7 @@ two of the three awards that the human won.
 
 ### One model per board, or one for all
 
-`--boards` mixes boards in `tmbot.rl` the way `--players` mixes table sizes. Two runs from `p345-1`
+`--boards` in `tmbot.rl` rotates boards game by game. Two runs from `p345-1`
 with the same budget (6 iterations of 1,800 two-player games), run side by side in about three
 hours: a specialist on Amazonis Planitia alone, and a generic model on four boards, so it saw a
 quarter as many Amazonis games:

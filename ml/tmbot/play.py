@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import mlx.core as mx
 import numpy as np
@@ -86,8 +86,11 @@ def seatings(players: int, other_seat: str, policy: Callable[[Mapping[str, Any]]
 
 
 def evaluate(model_dir: Path, games: int = 100, opponent: str = "heuristic", expansions: str = "corpera",
-             seed: int = EVAL_SEED, players: int = 2, draft: bool = False, board: str = "tharsis") -> dict[str, float]:
+             seed: int = EVAL_SEED, players: int = 2, draft: bool = False,
+             boards: Sequence[str] = ("tharsis",)) -> dict[str, float]:
     """Plays `games` seeds from each seat, the opponent taking every other seat.
+
+    With several `boards`, the seeds take them in turn.
 
     Returns the model's win share (1 / `players` is parity) and its average VP margin over the best opponent.
     """
@@ -95,7 +98,7 @@ def evaluate(model_dir: Path, games: int = 100, opponent: str = "heuristic", exp
     other_seat, other_policy = opponent_seat(opponent)
     wins = margin = played = abandoned = 0.0
     for seats, policies, model_seat in seatings(players, other_seat, policy, other_policy):
-        with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), draft=draft, board=board,
+        with Harness(seats=seats, games=games, seed=seed, expansions=(expansions,), draft=draft, boards=boards,
                      observe=True) as harness:
             for result in harness.play(policies):
                 if not result["finished"]:
@@ -119,10 +122,11 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=EVAL_SEED, help="first evaluation seed")
     parser.add_argument("--players", type=int, default=2, help="players per game; the opponent fills every other seat")
     parser.add_argument("--draft", action="store_true", help="use the draft variant")
-    parser.add_argument("--board", default="tharsis", help='e.g. tharsis or "amazonis planitia"')
+    parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
+                        help='e.g. tharsis, or "tharsis,amazonis planitia" to take them in turn')
     args = parser.parse_args()
     metrics = evaluate(args.model, args.games, args.opponent, args.expansions, args.seed, args.players, args.draft,
-                       args.board)
+                       args.boards)
     print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
 
 

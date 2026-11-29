@@ -74,21 +74,20 @@ def test_other_boards():
         milestones.update(m["name"] for m in decision["observation"]["milestones"])
         return 0
 
-    with Harness(seats=["stdio", "heuristic"], seed=7_000_080, board="amazonis planitia", observe=True) as harness:
+    with Harness(seats=["stdio", "heuristic"], seed=7_000_080, boards=("amazonis planitia",),
+                 observe=True) as harness:
         list(harness.play({0: first_choice}))
     assert milestones == {"Terran", "Landshaper", "Merchant3", "Sponsor", "Lobbyist"}
 
 
 def test_mixed_boards(tiny_model, tmp_path):
     from tmbot.rl import evaluate_tables, generate
-    logs = generate(tiny_model, tmp_path, games=2, workers=2, first_seed=7_000_090, temperature=1.0,
-                    opponents=("heuristic",), boards=("tharsis", "amazonis planitia"))
-    milestones = [{m["name"] for decision, _, _ in samples([log]) for m in decision["observation"]["milestones"]}
-                  for log in logs]
-    assert "Terraformer" in milestones[0] and "Landshaper" in milestones[1]
-    metrics = evaluate_tables(tiny_model, 1, (2,), boards=("tharsis", "amazonis planitia"), seed=7_000_100)
-    assert metrics["games_amazonis-planitia"] + metrics["abandoned_amazonis-planitia"] == 2
-    assert "win_rate_tharsis" in metrics
+    logs = generate(tiny_model, tmp_path, games=2, workers=1, first_seed=7_000_090, temperature=1.0,
+                    opponents=("self",), boards=("tharsis", "amazonis planitia"))
+    names = {m["name"] for decision, _, _ in samples(logs) for m in decision["observation"]["milestones"]}
+    assert {"Terraformer", "Landshaper"} <= names, "the two seeds played different boards"
+    metrics = evaluate_tables(tiny_model, 2, (2,), boards=("tharsis", "amazonis planitia"), seed=7_000_100)
+    assert metrics["games"] + metrics["abandoned"] == 4
 
 
 def test_mixed_table_sizes(tiny_model, tmp_path):

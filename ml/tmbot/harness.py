@@ -39,7 +39,7 @@ class Harness:
         seed: int = 1,
         expansions: Sequence[str] = ("corpera",),
         draft: bool = False,
-        board: str = "tharsis",
+        boards: Sequence[str] = ("tharsis",),
         observe: bool | str = False,
         repo_root: Path = REPO_ROOT,
     ) -> None:
@@ -51,7 +51,7 @@ class Harness:
             "--seed", str(seed),
             "--seats", ",".join(seats),
             "--expansions", ",".join(expansions),
-            "--board", board,
+            "--boards", ",".join(boards),
         ]
         if draft:
             command.append("--draft")

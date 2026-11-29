@@ -12,8 +12,8 @@ Each iteration:
 4. The new model plays the heuristic greedily from every seat, and the result is recorded.
 
 `--players 3,4,5` mixes table sizes: workers take the sizes in turn, and each size is evaluated
-on its own, with its metrics suffixed `_3p`, `_4p`, ... `--boards` mixes boards the same way, e.g.
-`--boards "tharsis,amazonis planitia"`, with metrics suffixed `_tharsis`, `_amazonis-planitia`.
+on its own, with its metrics suffixed `_3p`, `_4p`, ... `--boards "tharsis,amazonis planitia"`
+rotates boards game by game, in self-play and in evaluation.
 
 Seeds never repeat across iterations of a run, and never overlap the evaluation seeds. Give each
 run its own `--seed` base.
@@ -41,9 +41,8 @@ OPPONENTS = ("self", "heuristic", "heuristic:4")
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
              draft: bool = False, boards: Sequence[str] = ("tharsis",)) -> list[Path]:
-    """Plays `games` games in `workers` processes, cycling through `opponents` and the tables of every
-    size in `players` on every board in `boards`; returns the logs."""
-    tables = [(size, board) for board in boards for size in players]
+    """Plays `games` games in `workers` processes, cycling through `opponents` and table sizes `players`,
+    with the games taking `boards` in turn; returns the logs."""
     out_dir.mkdir(parents=True, exist_ok=True)
     per_worker = -(-games // workers)
     processes, paths = [], []
@@ -52,15 +51,16 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         if count <= 0:
             break
         seed = first_seed + worker * per_worker
-        # Each table gets an equal share of workers, and its workers face different opponents.
-        size, board = tables[worker % len(tables)]
-        opponent = opponents[(worker // len(tables) + worker % len(tables)) % len(opponents)]
+        # Each table size gets an equal share of workers, and its workers face different opponents.
+        size = players[worker % len(players)]
+        opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
         label = Path(opponent[len("model:"):]).name if opponent.startswith("model:") else opponent.replace(":", "")
-        path = out_dir / f"selfplay-{seed:08d}-{label}-{size}p-{slug(board)}.jsonl.gz"
+        path = out_dir / f"selfplay-{seed:08d}-{label}-{size}p.jsonl.gz"
         processes.append(subprocess.Popen([
             sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
             "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
-            "--expansions", expansions, "--players", str(size), "--board", board, *(["--draft"] if draft else []),
+            "--expansions", expansions, "--players", str(size), "--boards", ",".join(boards),
+            *(["--draft"] if draft else []),
         ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
         paths.append(path)
     for process in processes:
@@ -70,23 +70,14 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
     return paths
 
 
-def slug(board: str) -> str:
-    """Names `board` for file names and metric keys: "amazonis planitia" becomes "amazonis-planitia"."""
-    return "-".join(board.replace(".", "").split())
-
-
 def evaluate_tables(model_dir: Path, games: int, players: Sequence[int], opponent: str = "heuristic",
-                    boards: Sequence[str] = ("tharsis",), **table: Any) -> dict[str, float]:
-    """`evaluate` at each table size in `players` on each board in `boards`.
-
-    With several sizes, each key ends in `_<size>p`; with several boards, then in `_<board>`.
-    """
+                    **table: Any) -> dict[str, float]:
+    """`evaluate` at each table size in `players`. With several sizes, each key ends in `_<size>p`."""
     results = {}
-    for board in boards:
-        for size in players:
-            suffix = ("" if len(players) == 1 else f"_{size}p") + ("" if len(boards) == 1 else f"_{slug(board)}")
-            metrics = evaluate(model_dir, games, opponent=opponent, players=size, board=board, **table)
-            results.update({f"{key}{suffix}": value for key, value in metrics.items()})
+    for size in players:
+        suffix = "" if len(players) == 1 else f"_{size}p"
+        metrics = evaluate(model_dir, games, opponent=opponent, players=size, **table)
+        results.update({f"{key}{suffix}": value for key, value in metrics.items()})
     return results
 
 

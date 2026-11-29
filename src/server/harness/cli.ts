@@ -20,7 +20,8 @@ Usage: npx tsx src/server/harness/cli.ts [options]
   --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE or stdio
                     (default random,random). NOISE adds up to that many M€ of jitter per choice.
   --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera)
-  --board NAME      Board to play on, e.g. tharsis or "amazonis planitia" (default tharsis)
+  --boards LIST     Boards to play on, e.g. tharsis or "tharsis,amazonis planitia" (default tharsis).
+                    With several, the game with seed s plays on board s mod their count.
   --draft           Use the draft variant
   --observe         Include a compact view of the game, as the deciding player sees it, in every decision
   --observe-full    Include the web client's full view instead (about 24 KB per decision)
@@ -46,12 +47,14 @@ function expansionsFrom(list: string): GameOptions['expansions'] {
   return expansions;
 }
 
-function boardFrom(name: string): BoardName {
-  const board = Object.values(BoardName).find((b) => b === name);
-  if (board === undefined) {
-    throw new Error(`Unknown board ${name}. Known: ${Object.values(BoardName).join(', ')}`);
-  }
-  return board;
+function boardsFrom(list: string): Array<BoardName> {
+  return list.split(',').map((s) => s.trim()).filter((s) => s !== '').map((name) => {
+    const board = Object.values(BoardName).find((b) => b === name);
+    if (board === undefined) {
+      throw new Error(`Unknown board ${name}. Known: ${Object.values(BoardName).join(', ')}`);
+    }
+    return board;
+  });
 }
 
 function openLog(path: string): Writable {
@@ -71,7 +74,7 @@ async function main() {
       'seed': {type: 'string', default: '1'},
       'seats': {type: 'string', default: 'random,random'},
       'expansions': {type: 'string', default: 'corpera'},
-      'board': {type: 'string', default: BoardName.THARSIS},
+      'boards': {type: 'string', default: BoardName.THARSIS},
       'draft': {type: 'boolean', default: false},
       'observe': {type: 'boolean', default: false},
       'observe-full': {type: 'boolean', default: false},
@@ -94,9 +97,9 @@ async function main() {
   const connection = usesStdio ? new StdioConnection() : undefined;
   const games = Number(values.games);
   const firstSeed = Number(values.seed);
+  const boards = boardsFrom(values.boards);
   const gameOptions: Partial<GameOptions> = {
     expansions: expansionsFrom(values.expansions),
-    boardName: boardFrom(values.board),
     draftVariant: values.draft,
   };
   const log = values.log === undefined ? undefined : openLog(values.log);
@@ -120,7 +123,8 @@ async function main() {
       }
     });
     const observe = values['observe-full'] ? 'full' : values.observe;
-    const result = await runGame({seed, gameOptions, observe}, policies, (decision, choice) => {
+    const boardName = boards[seed % boards.length];
+    const result = await runGame({seed, gameOptions: {...gameOptions, boardName}, observe}, policies, (decision, choice) => {
       log?.write(JSON.stringify({type: 'decision', decision, choice}) + '\n');
     });
     results.push(result);

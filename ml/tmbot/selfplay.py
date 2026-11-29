@@ -13,7 +13,7 @@ import argparse
 import gzip
 import json
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import mlx.core as mx
 import numpy as np
@@ -58,7 +58,7 @@ class RecordingPolicy:
 
 def play(model_dir: Path, games: int, seed: int, opponent: str, out_path: Path,
          temperature: float = 1.0, expansions: str = "corpera", players: int = 2, draft: bool = False,
-         board: str = "tharsis") -> int:
+         boards: Sequence[str] = ("tharsis",)) -> int:
     """Plays `games` games and writes the log.
 
     Against another policy, the model takes each seat for an equal share of the games and the
@@ -83,7 +83,7 @@ def play(model_dir: Path, games: int, seed: int, opponent: str, out_path: Path,
             if count <= 0:
                 continue
             with Harness(seats=seats, games=count, seed=first_seed, expansions=(expansions,), draft=draft,
-                         board=board, observe=True) as harness:
+                         boards=boards, observe=True) as harness:
                 for result in harness.play(policies):
                     log.write(json.dumps({"type": "result", "result": result}) + "\n")
                     finished += bool(result["finished"])
@@ -102,13 +102,14 @@ def main() -> None:
     parser.add_argument("--expansions", default="corpera")
     parser.add_argument("--players", type=int, default=2)
     parser.add_argument("--draft", action="store_true", help="use the draft variant")
-    parser.add_argument("--board", default="tharsis")
+    parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
+                        help="boards that the seeds take in turn")
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu",
                         help="batch-1 inference is usually faster on the CPU when many workers share the GPU")
     args = parser.parse_args()
     mx.set_default_device(mx.cpu if args.device == "cpu" else mx.gpu)
     play(args.model, args.games, args.seed, args.opponent, args.out, args.temperature, args.expansions,
-         args.players, args.draft, args.board)
+         args.players, args.draft, args.boards)
 
 
 if __name__ == "__main__":
