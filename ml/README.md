@@ -175,6 +175,27 @@ At three drafted players with Corporate Era, Prelude and Prelude 2 (parity 33%):
 Both columns use seeds the run never saw (from 3,000,000 and 3,100,000). The margin is against
 the best other player.
 
+`--players 3,4,5` mixes table sizes in one run, so one model serves them all. Run it with a
+multiple of the sizes times the league's five opponents as `--workers`, so every size meets every
+opponent:
+
+```bash
+uv run python -m tmbot.rl --init models/p3-1 --out runs/p345-1 --iterations 8 --workers 15 --eval-games 60 \
+    --lam 0.8 --normalize --beta 1.0 --league --seed 130000000 --expansions corpera,prelude,prelude2 \
+    --players 3,4,5 --draft
+```
+
+Iteration 8 (`p345-1`), drafted with Corporate Era, Prelude and Prelude 2, 200 unseen seeds per size:
+
+| Players (parity) | `p3-1` vs heuristics | `p345-1` vs heuristics | `p345-1` vs `p3-1` |
+| --- | --- | --- | --- |
+| 2 (50%) | 83.8% (+19.7 VP) | **87.7% (+21.5 VP)** | |
+| 3 (33%) | 65.2% (+4.8 VP) | **73.4% (+7.7 VP)** | **48.1% (-1.6 VP)** |
+| 4 (25%) | 43.0% (-2.0 VP) | **57.4% (+1.7 VP)** | **41.2% (-2.8 VP)** |
+| 5 (20%) | 30.8% (-5.3 VP) | **42.1% (-2.4 VP)** | **35.0% (-4.0 VP)** |
+
+The heuristic columns share seeds from 3,000,000; the head-to-head uses seeds from 3,200,000.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
