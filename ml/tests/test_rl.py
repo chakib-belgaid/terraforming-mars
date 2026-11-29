@@ -79,6 +79,18 @@ def test_other_boards():
     assert milestones == {"Terran", "Landshaper", "Merchant3", "Sponsor", "Lobbyist"}
 
 
+def test_mixed_boards(tiny_model, tmp_path):
+    from tmbot.rl import evaluate_tables, generate
+    logs = generate(tiny_model, tmp_path, games=2, workers=2, first_seed=7_000_090, temperature=1.0,
+                    opponents=("heuristic",), boards=("tharsis", "amazonis planitia"))
+    milestones = [{m["name"] for decision, _, _ in samples([log]) for m in decision["observation"]["milestones"]}
+                  for log in logs]
+    assert "Terraformer" in milestones[0] and "Landshaper" in milestones[1]
+    metrics = evaluate_tables(tiny_model, 1, (2,), boards=("tharsis", "amazonis planitia"), seed=7_000_100)
+    assert metrics["games_amazonis-planitia"] + metrics["abandoned_amazonis-planitia"] == 2
+    assert "win_rate_tharsis" in metrics
+
+
 def test_mixed_table_sizes(tiny_model, tmp_path):
     from tmbot.rl import evaluate_tables, generate
     logs = generate(tiny_model, tmp_path, games=2, workers=2, first_seed=7_000_060, temperature=1.0,

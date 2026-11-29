@@ -222,6 +222,38 @@ It loses to the heuristic on every board it was not trained on. Each board has i
 milestones and awards. On Amazonis Planitia it also lost 139 to 206 against a human, after funding
 two of the three awards that the human won.
 
+### One model per board, or one for all
+
+`--boards` mixes boards in `tmbot.rl` the way `--players` mixes table sizes. Two runs from `p345-1`
+with the same budget (6 iterations of 1,800 two-player games), run side by side in about three
+hours: a specialist on Amazonis Planitia alone, and a generic model on four boards, so it saw a
+quarter as many Amazonis games:
+
+```bash
+uv run python -m tmbot.rl --init models/p345-1 --out runs/board-mix --iterations 6 --workers 20 \
+    --eval-games 60 --lam 0.8 --normalize --beta 1.0 --league --seed 150000000 \
+    --expansions corpera,prelude,prelude2 --players 2 --draft --boards "tharsis,amazonis planitia,elysium,hellas"
+```
+
+The specialist was `--out runs/board-amazonis --workers 10 --seed 140000000 --boards "amazonis planitia"`.
+Both at iteration 6 against the heuristic at two players, on the same 200 seeds from 3,000,000:
+
+| Board | `p345-1` | Specialist | Generic |
+| --- | --- | --- | --- |
+| Tharsis | 87.7% | 87.3% | **90.2%** |
+| Amazonis Planitia | 42.6% | **58.5%** | 54.4% |
+| Elysium | 41.6% | 48.0% | **51.0%** |
+| Hellas | 35.7% | 49.7% | **51.7%** |
+| Utopia Planitia (unseen) | 31.5% | 40.7% | 40.0% |
+| Terra Cimmeria Nova (unseen) | 32.5% | 37.5% | 36.6% |
+| Arabia Terra (unseen) | 27.8% | 36.0% | 30.6% |
+
+On Amazonis Planitia the specialist beats the generic model head to head, 58.3% (+4.4 VP) on 200
+seeds from 3,200,000. The specialist also improved on boards it never played: on Elysium and Hellas
+it came within 3 points of the generic model, which trained on them, and on the unseen boards it did
+as well or better. Neither model reached parity on the unseen boards.
+Neither model has been measured at three to five players.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
