@@ -37,9 +37,9 @@ every headline number above is from 1,000 games.
 Disk: `ml/runs/` holds 3.7 GB of checkpoints and shards (137 GB free). Everything except
 `ml/models/` can be deleted once you have picked what to keep.
 
-Still running at 09:00: 2 more expansion rounds from `exp-1` (`runs/exp-2`, log
-`ml/data/rl-exp-2.log`, finishing about 09:05). They are unconfirmed; `exp-1` is the model to use.
-It uses all CPU cores while running; stop it with `pkill -f tmbot.rl` if you need the machine.
+Last run (08:10-08:58): 2 more expansion rounds from `exp-1` (`runs/exp-2`) scored 48.5% and
+47.5% against `exp-1` (200 games each), so no gain within noise. `exp-1` stays the model to use.
+Nothing is running now.
 
 ## Where things stood at the start
 
