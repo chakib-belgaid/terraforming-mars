@@ -195,5 +195,19 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
+### Start the model service at login (macOS)
+
+A launchd user agent, `~/Library/LaunchAgents/local.tmbot.serve.plist`, can run
+`uv run --directory <repo>/ml python -m tmbot.serve models/current --port 8765` at login and
+restart it if it stops, logging to `~/Library/Logs/tmbot-serve.log`. `models/current` is a
+link to the model to serve (git-ignored, like all of `models/`).
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.tmbot.serve.plist   # start now and at login
+launchctl kickstart -k gui/$(id -u)/local.tmbot.serve                             # restart, e.g. after relinking
+ln -sfn exp-2 ml/models/current                                                    # switch model, then restart
+launchctl bootout gui/$(id -u)/local.tmbot.serve                                  # stop; delete the plist to remove
+```
+
 The model is strongest where it was trained: 2-player games with Corporate Era, optionally
 Prelude, Venus, Colonies and Turmoil.
