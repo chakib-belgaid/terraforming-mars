@@ -21,6 +21,7 @@ import {CEO_CARDS_DEALT_PER_PLAYER} from '../../common/constants';
 import {hasNegativeEscapeVelocityOption, sanitizeEscapeVelocityOptions} from '../../common/game/escapeVelocity';
 import {isObject} from '@/common/utils/utils';
 import {StrongRandom} from '@/common/utils/Random';
+import {BotDriver} from '@/server/bots/BotDriver';
 
 function parseQuotaConfig(struct: unknown): QuotaConfig {
   if (!isObject(struct)) {
@@ -190,6 +191,7 @@ export class ApiCreateGame extends Handler {
         game = Game.newInstance(gameId, players, players[firstPlayerIdx], spectatorId, gameOptions, StrongRandom.newInstance());
       }
       ctx.gameLoader.add(game);
+      BotDriver.INSTANCE.wake(game);
       // Only games that are actually created count against the quota.
       this.quotaHandlers.forEach((handler) => handler.record(ctx));
       responses.writeJson(res, ctx, Server.getSimpleGameModel(game));

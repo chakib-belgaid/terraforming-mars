@@ -153,3 +153,31 @@ heuristic is beaten. `--expansions` sets the expansions for self-play and evalua
 An overnight series of runs (see [NIGHT_REPORT.md](NIGHT_REPORT.md)) found λ 0.6-0.8 better than
 0.95, and model size not a bottleneck. It ended with `models/exp-1`, which wins 79.3% against the
 heuristic in the base game and 65.7% with Prelude, Venus, Colonies and Turmoil (1,000 games each).
+
+## Play against it
+
+1. Serve a model (listens on 127.0.0.1 only):
+
+   ```bash
+   cd ml && uv run python -m tmbot.serve models/exp-1 --port 8765
+   ```
+
+2. Start the game server with `TMBOT_URL` pointing at it. Port 8080 may be taken (for instance
+   by a Docker container), so this uses 8090 and serves the built client (`npm run build:client`
+   once first):
+
+   ```bash
+   PORT=8090 TMBOT_URL=http://127.0.0.1:8765 npx tsx src/server/server.ts
+   ```
+
+3. Create a game at http://localhost:8090/new-game and name any seat `tmbot` (any name
+   starting with "tmbot" works). That seat plays itself.
+
+`src/server/bots/BotDriver.ts` drives bot seats inside the game server: after a player's input,
+after game creation, and on the clients' regular polls (which also resumes bots after a
+restart). Each decision goes to the model service; if it cannot answer, the built-in
+heuristic decides instead, so a bot seat never blocks the game. Without `TMBOT_URL` nothing
+changes. `TMBOT_DELAY_MS` adds a pause between bot moves.
+
+The model is strongest where it was trained: 2-player games with Corporate Era, optionally
+Prelude, Venus, Colonies and Turmoil.

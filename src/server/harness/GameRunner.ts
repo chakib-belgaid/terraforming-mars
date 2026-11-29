@@ -93,8 +93,8 @@ function winners(players: ReadonlyArray<PlayerResult>): Array<Color> {
   return leaders.filter((p) => p.megacredits === richest).map((p) => p.color);
 }
 
-/* Mirrors the per-request cleanup the web route does before processing a response. */
-function resetTableauCardState(player: IPlayer): void {
+/** Clears per-request card state, as the web route does before processing a player's response. */
+export function resetTableauCardState(player: IPlayer): void {
   for (const card of player.tableau) {
     card.clearWarnings();
     if (isIProjectCard(card)) {

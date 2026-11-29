@@ -16,6 +16,7 @@ import {INVALID_REQUEST_ID, RESPONDING_TOO_QUICKLY} from '../../common/app/AppEr
 import {RouteError} from './RouteError';
 import {readBody} from './readBody';
 import {stringToNumber} from '../database/utils';
+import {BotDriver} from '@/server/bots/BotDriver';
 
 export const playerInputMetrics = {
   responseInterval: new prometheus.Histogram({
@@ -101,6 +102,7 @@ export class PlayerInput extends Handler {
         await this.performUndo(req, res, ctx, player);
       } else {
         player.process(entity);
+        BotDriver.INSTANCE.wake(player.game);
         responses.writeJson(res, ctx, Server.getPlayerModel(player));
       }
     } catch (e) {
