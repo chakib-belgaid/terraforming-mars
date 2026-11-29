@@ -153,7 +153,8 @@ export async function runGame(
   try {
     let rejected = new Set<string>();
     while (game.phase !== Phase.END) {
-      const seat = game.players.findIndex((p) => p.getWaitingFor() !== undefined);
+      // Optional inputs (the draft repick) are skipped: answering one only re-offers it.
+      const seat = game.players.findIndex((p) => p.getWaitingFor() !== undefined && p.getWaitingFor()?.optional !== true);
       const player = game.players[seat];
       const input = player?.getWaitingFor();
       if (player === undefined || input === undefined) {

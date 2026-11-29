@@ -90,6 +90,19 @@ describe('BotDriver', () => {
     expect(bot.pickedCorporationCard).is.not.undefined;
   });
 
+  it('drafts once and leaves the optional repick alone while others draft', async () => {
+    const human = new Player('human', 'red', false, 0, 'p-red-draft');
+    const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-draft');
+    const game = Game.newInstance('g-draft', [human, bot], human, 's-draft', {initialDraftVariant: true}, new SeededRandom(0.75));
+    const asked: Array<unknown> = [];
+
+    await new BotDriver('http://model', 0, fakeService(0, asked)).play(game);
+
+    expect(asked).has.length(1);
+    expect(bot.getWaitingFor()?.optional).is.true;
+    expect(human.needsToDraft).is.true;
+  });
+
   it('ignores answers outside the choices', async () => {
     const [game, , bot] = newGame();
 

@@ -21,6 +21,12 @@ const ERROR_LOG_INTERVAL_MS = 60_000;
 
 type Fetch = typeof fetch;
 
+/* The input `player` must answer before the game goes on, if any. */
+function requiredInput(player: IPlayer): PlayerInput | undefined {
+  const input = player.getWaitingFor();
+  return input?.optional ? undefined : input;
+}
+
 /**
  * Plays bot seats with a trained model: seats whose player name starts with "tmbot", and seats
  * handed to the bot with `assign` (the `api/tmbot` route).
@@ -125,8 +131,10 @@ export class BotDriver {
       if (game.phase === Phase.END) {
         return;
       }
-      const player = game.players.find((p) => this.isBot(p) && p.getWaitingFor() !== undefined);
-      const input = player?.getWaitingFor();
+      // Optional inputs, such as the draft repick offered while others draft, are not turns:
+      // answering one re-offers it, so the bot would never stop.
+      const player = game.players.find((p) => this.isBot(p) && requiredInput(p) !== undefined);
+      const input = player === undefined ? undefined : requiredInput(player);
       if (player === undefined || input === undefined) {
         if (this.again.has(game.id)) {
           continue;
