@@ -9,7 +9,10 @@ Each iteration:
 2. The logs become shards whose `advantage` is the GAE(`--lam`) estimate: with `--lam 1`, the
    game's win share minus that estimate; lower values credit changes in the estimate instead.
 3. The model is fine-tuned on them: moves that did better than expected get more weight.
-4. The new model plays the heuristic greedily from both seats, and the result is recorded.
+4. The new model plays the heuristic greedily from every seat, and the result is recorded.
+
+`--players 3,4,5` mixes table sizes: workers take the sizes in turn, and each size is evaluated
+on its own, with its metrics suffixed `_3p`, `_4p`, ...
 
 Seeds never repeat across iterations of a run, and never overlap the evaluation seeds. Give each
 run its own `--seed` base.
@@ -23,7 +26,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from tmbot.cards import CardTable
 from tmbot.dataset import build
@@ -35,9 +38,10 @@ OPPONENTS = ("self", "heuristic", "heuristic:4")
 
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
-             opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: int = 2,
+             opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
              draft: bool = False) -> list[Path]:
-    """Plays `games` games in `workers` processes, cycling through `opponents`; returns the logs."""
+    """Plays `games` games in `workers` processes, cycling through `opponents` and table sizes `players`;
+    returns the logs."""
     out_dir.mkdir(parents=True, exist_ok=True)
     per_worker = -(-games // workers)
     processes, paths = [], []
@@ -46,13 +50,15 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         if count <= 0:
             break
         seed = first_seed + worker * per_worker
-        opponent = opponents[worker % len(opponents)]
+        # Each table size gets an equal share of workers, and its workers face different opponents.
+        size = players[worker % len(players)]
+        opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
         label = Path(opponent[len("model:"):]).name if opponent.startswith("model:") else opponent.replace(":", "")
-        path = out_dir / f"selfplay-{seed:08d}-{label}.jsonl.gz"
+        path = out_dir / f"selfplay-{seed:08d}-{label}-{size}p.jsonl.gz"
         processes.append(subprocess.Popen([
             sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
             "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
-            "--expansions", expansions, "--players", str(players), *(["--draft"] if draft else []),
+            "--expansions", expansions, "--players", str(size), *(["--draft"] if draft else []),
         ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
         paths.append(path)
     for process in processes:
@@ -62,9 +68,20 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
     return paths
 
 
+def evaluate_tables(model_dir: Path, games: int, players: Sequence[int], opponent: str = "heuristic",
+                    **table: Any) -> dict[str, float]:
+    """`evaluate` at each table size in `players`. With several sizes, each key ends in `_<size>p`."""
+    results = {}
+    for size in players:
+        suffix = "" if len(players) == 1 else f"_{size}p"
+        metrics = evaluate(model_dir, games, opponent=opponent, players=size, **table)
+        results.update({f"{key}{suffix}": value for key, value in metrics.items()})
+    return results
+
+
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
         beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 1.0,
-        normalize: bool = False, league: bool = False, expansions: str = "corpera", players: int = 2,
+        normalize: bool = False, league: bool = False, expansions: str = "corpera", players: Sequence[int] = (2,),
         draft: bool = False) -> list[dict[str, float]]:
     """Runs the loop. With `league`, earlier checkpoints of this run join the opponents, and each
     new model is also scored head to head against the run's starting model."""
@@ -75,8 +92,8 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         shutil.copytree(init, current)
     history = []
     start = current
-    table = {"expansions": expansions, "players": players, "draft": draft}
-    baseline = evaluate(current, eval_games, **table)
+    table = {"expansions": expansions, "draft": draft}
+    baseline = evaluate_tables(current, eval_games, players, **table)
     print(f"iteration 0 (start): {baseline}", flush=True)
     history.append({"iteration": 0, **baseline})
     with history_path.open("a") as f:
@@ -97,10 +114,11 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         nxt = out / f"iter-{iteration:02d}"
         train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05,
               normalize_advantages=normalize)
-        metrics = evaluate(nxt, eval_games, **table)
+        metrics = evaluate_tables(nxt, eval_games, players, **table)
         if league:
-            versus_start = evaluate(nxt, eval_games, opponent=f"model:{start}", **table)
-            metrics.update({"vs_start_win_rate": versus_start["win_rate"], "vs_start_margin": versus_start["margin"]})
+            versus_start = evaluate_tables(nxt, eval_games, players, opponent=f"model:{start}", **table)
+            metrics.update({f"vs_start_{key}": value for key, value in versus_start.items()
+                            if key.startswith(("win_rate", "margin"))})
         print(f"iteration {iteration}: {metrics}", flush=True)
         history.append({"iteration": iteration, **metrics})
         with history_path.open("a") as f:
@@ -128,7 +146,8 @@ def main() -> None:
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
     parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
     parser.add_argument("--expansions", default="corpera", help="expansions for self-play and evaluation")
-    parser.add_argument("--players", type=int, default=2, help="players per game in self-play and evaluation")
+    parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),
+                        help="players per game in self-play and evaluation, or several sizes, e.g. 3,4,5")
     parser.add_argument("--draft", action="store_true", help="use the draft variant in self-play and evaluation")
     parser.add_argument("--league", action="store_true",
                         help="also play recent checkpoints of this run, and score each model against the start")

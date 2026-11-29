@@ -66,6 +66,16 @@ def test_three_player_drafted_games(tiny_model, tmp_path):
     assert metrics["games"] + metrics["abandoned"] == 3
 
 
+def test_mixed_table_sizes(tiny_model, tmp_path):
+    from tmbot.rl import evaluate_tables, generate
+    logs = generate(tiny_model, tmp_path, games=2, workers=2, first_seed=7_000_060, temperature=1.0,
+                    opponents=("self",), players=(3, 4), draft=True)
+    assert sorted(len({decision["color"] for decision, _, _ in samples([log])}) for log in logs) == [3, 4]
+    metrics = evaluate_tables(tiny_model, 1, (3, 4), seed=7_000_070)
+    assert metrics["games_3p"] + metrics["abandoned_3p"] == 3
+    assert metrics["games_4p"] + metrics["abandoned_4p"] == 4
+
+
 def test_awr_weights():
     assert awr_weights(np.zeros(3), None) is None
     weights = awr_weights(np.array([-1.0, 0.0, 1.0, 5.0]), 0.5)
