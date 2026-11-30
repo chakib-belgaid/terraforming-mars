@@ -1,0 +1,6 @@
+{
+ "n_cards": 1001,
+ "card_features": 78,
+ "dim": 128,
+ "hidden": 256
+}

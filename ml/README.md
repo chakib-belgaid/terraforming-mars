@@ -348,6 +348,18 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
+`ml/Dockerfile` instead builds one image with the game server, the model service and
+`models/all-3`, the only model tracked in git. The service runs on the CPU, with MLX's Linux CPU
+backend:
+
+```bash
+docker build -f ml/Dockerfile -t tmbot .
+docker run -d -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db tmbot
+```
+
+`TMBOT_MODEL` names the model directory inside the container, e.g. a mounted
+`-v $PWD/ml/models/p345-1:/model -e TMBOT_MODEL=/model`.
+
 ### Start the model service at login (macOS)
 
 A launchd user agent, `~/Library/LaunchAgents/local.tmbot.serve.plist`, can run

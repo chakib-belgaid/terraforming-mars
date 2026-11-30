@@ -17,6 +17,37 @@
   <img src="https://raw.githubusercontent.com/bafolts/terraforming-mars/main/assets/expansion_icons/expansion_icon_escapeVelocity.png">
 </div>
 
+## This fork: tmbot, an AI player
+
+This fork adds tmbot, a small policy network trained by self-play that plays any seat named
+"tmbot...". Its model, `all-3`, trained on all 12 boards at two to five drafted players with
+Corporate Era, Prelude and Prelude 2. Against the built-in heuristic bot it wins 66% of two-player
+games across the boards and 89% on Tharsis; [ml/README.md](ml/README.md) has the training and
+every measurement.
+
+### Play against it with Docker
+
+```bash
+docker run -d --name tmbot -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db chakibmed/tmbot
+```
+
+Open http://localhost:8080/new-game, name a seat `tmbot` (any name starting with "tmbot" works) and
+create the game: that seat plays itself. To hand a seat of a game already running to the bot, open
+`http://localhost:8080/api/tmbot?id=PLAYER_ID` with the id from that seat's player link; add
+`&release=true` to take it back.
+
+The image holds the game server, the model service and the model, and runs on the CPU of Intel and
+ARM machines, Apple Silicon included. Games are kept in the `tmbot-db` volume. Drop `127.0.0.1:`
+to let other machines on your network join. To build the image from this repository:
+
+```bash
+docker build -f ml/Dockerfile -t tmbot .
+```
+
+To run it without Docker, see [Play against it](ml/README.md#play-against-it).
+
+## Terraforming Mars Open-source
+
 This is an open-source online implementation of the great board game Terraforming mars. **It is not affiliated
 with FryxGames, Asmodee Digital or Steam in any way.**
 

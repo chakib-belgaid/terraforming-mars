@@ -1,0 +1,17 @@
+# Only what ml/Dockerfile copies: never the local game database, runs or data.
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.mts
+!tsconfig.json
+!tsconfig.vue-tsc.json
+!src
+!assets
+!scripts
+!ml/pyproject.toml
+!ml/uv.lock
+!ml/tmbot
+!ml/models/all-3
+!ml/docker-entrypoint.sh
+**/__pycache__

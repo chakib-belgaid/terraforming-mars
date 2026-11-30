@@ -2,5 +2,6 @@
 data/
 __pycache__/
 .pytest_cache/
-models/
+models/*
+!models/all-3/
 runs/
