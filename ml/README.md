@@ -254,6 +254,49 @@ it came within 3 points of the generic model, which trained on them, and on the 
 as well or better. Neither model reached parity on the unseen boards.
 Neither model has been measured at three to five players.
 
+### All boards at two to five players
+
+One model for every board and table size: the generic model above trained on all 12 boards at
+two to five drafted players, 10 iterations (`all-1`), then 10 more from its last (`all-2`, seed
+180000000), in under five hours:
+
+```bash
+uv run python -m tmbot.rl --init runs/board-mix/iter-06 --out runs/all-1 --iterations 10 --workers 20 \
+    --eval-games 60 --lam 0.8 --normalize --beta 1.0 --league --seed 160000000 \
+    --expansions corpera,prelude,prelude2 --players 2,3,4,5 --draft \
+    --boards "tharsis,hellas,elysium,utopia planitia,vastitas borealis nova,terra cimmeria nova,amazonis planitia,arabia terra,vastitas borealis,amazonis p.,t. cimmeria,Hollandia"
+```
+
+`all-2` saw Tharsis in one game in 12 and lost 3 to 5 points there against `p345-1` at three to
+five players. `all-3` fine-tuned it for 8 iterations (seed 200000000) with Tharsis listed six
+times among the 17 entries of `--boards`, about a third of the games, in an hour and forty
+minutes. Against the heuristics, 200 seeds per size from 3,000,000; on all boards the seeds take
+the 12 boards in turn:
+
+| Players (parity) | `p345-1`, all boards | `all-2` | `all-3` | `p345-1`, Tharsis | `all-2` | `all-3` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 (50%) | 40.7% (-4.1 VP) | 63.7% (+8.7 VP) | **66.0% (+9.7 VP)** | 87.7% (+21.5 VP) | 89.0% (+22.7 VP) | **89.2% (+23.6 VP)** |
+| 3 (33%) | 27.8% (-8.0 VP) | 42.0% (-2.2 VP) | **46.8% (-1.0 VP)** | 73.4% (+7.7 VP) | 70.1% (+7.4 VP) | **75.2% (+8.0 VP)** |
+| 4 (25%) | 21.1% (-8.2 VP) | 29.7% (-5.3 VP) | **34.4% (-3.9 VP)** | **57.4% (+1.7 VP)** | 52.7% (+0.3 VP) | 56.8% (+1.2 VP) |
+| 5 (20%) | 16.2% (-9.2 VP) | 21.7% (-6.9 VP) | **23.3% (-6.0 VP)** | **42.1% (-2.4 VP)** | 38.4% (-3.3 VP) | 40.3% (-2.6 VP) |
+
+Head to head against `p345-1` on seeds from 3,200,000:
+
+| Players (parity) | `all-2`, all boards | `all-3`, all boards | `all-3`, Tharsis |
+| --- | --- | --- | --- |
+| 2 (50%) | 84.5% (+27.7 VP) | **88.5% (+30.6 VP)** | 63.2% (+9.0 VP) |
+| 3 (33%) | 67.0% (+8.3 VP) | **69.3% (+10.8 VP)** | 43.3% (-2.5 VP) |
+| 4 (25%) | 45.4% (-0.6 VP) | **50.6% (+0.7 VP)** | 28.8% (-6.2 VP) |
+| 5 (20%) | 37.7% (-3.2 VP) | **39.8% (-2.4 VP)** | 26.0% (-6.2 VP) |
+
+The same evaluation of `p345-1` on all boards came out up to 0.7 points apart in two runs, so
+evaluations are not exactly repeatable; on Tharsis alone it repeated exactly.
+
+`all-3` beats `p345-1` head to head at every size, on all boards and on Tharsis, and wins more
+against the heuristics everywhere except Tharsis at four and five players, where it is 0.6 and 1.8
+points behind. It replaced `p345-1` as `models/current` (copied to `models/all-3`). Its margin over
+the best heuristic is still negative at three to five players on all boards.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
@@ -319,5 +362,5 @@ ln -sfn exp-2 ml/models/current                                                 
 launchctl bootout gui/$(id -u)/local.tmbot.serve                                  # stop; delete the plist to remove
 ```
 
-The model is strongest where it was trained: 2-player games with Corporate Era, optionally
-Prelude, Venus, Colonies and Turmoil.
+The model is strongest where it was trained. `all-3` trained at two to five drafted players with
+Corporate Era, Prelude and Prelude 2, on all 12 boards.
