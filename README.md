@@ -36,9 +36,10 @@ create the game: that seat plays itself. To hand a seat of a game already runnin
 `http://localhost:8080/api/tmbot?id=PLAYER_ID` with the id from that seat's player link; add
 `&release=true` to take it back.
 
-The image holds the game server, the model service and the model, and runs on the CPU of Intel and
-ARM machines, Apple Silicon included. Games are kept in the `tmbot-db` volume. Drop `127.0.0.1:`
-to let other machines on your network join. To build the image from this repository:
+The image holds the game server and the model, which the server runs itself (no Python), on the
+CPU of Intel and ARM machines, Apple Silicon included. Games are kept in the `tmbot-db` volume.
+Drop `127.0.0.1:` to let other machines on your network join. To build the image from this
+repository:
 
 ```bash
 docker build -f ml/Dockerfile -t tmbot .

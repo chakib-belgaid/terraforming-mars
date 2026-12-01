@@ -414,9 +414,9 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
-`ml/Dockerfile` instead builds one image with the game server, the model service and
-`models/all-3`, the only model tracked in git. The service runs on the CPU, with MLX's Linux CPU
-backend:
+`ml/Dockerfile` instead builds one image with the game server and `models/all-3` (its
+`model.onnx` and `cards.json`), the only model tracked in git. The game server runs the model
+itself, so the image has no Python:
 
 ```bash
 docker build -f ml/Dockerfile -t tmbot .
@@ -424,7 +424,9 @@ docker run -d -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db tmbot
 ```
 
 `TMBOT_MODEL` names the model directory inside the container, e.g. a mounted
-`-v $PWD/ml/models/p345-1:/model -e TMBOT_MODEL=/model`.
+`-v $PWD/ml/models/p345-1:/model -e TMBOT_MODEL=/model`. The directory needs a `model.onnx`
+(`tmbot.export_onnx`); without one the server logs a warning and, unless `TMBOT_URL` names a
+model service, bot seats stay off.
 
 ### Start the model service at login (macOS)
 

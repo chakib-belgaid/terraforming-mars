@@ -103,8 +103,11 @@ export class OnnxModel implements IModel {
  */
 export function modelFromEnvironment(env: Readonly<Record<string, string | undefined>> = process.env): IModel | undefined {
   const dir = env.TMBOT_MODEL;
-  if (dir !== undefined && dir !== '' && fs.existsSync(path.join(dir, 'model.onnx'))) {
-    return new OnnxModel(dir);
+  if (dir !== undefined && dir !== '') {
+    if (fs.existsSync(path.join(dir, 'model.onnx'))) {
+      return new OnnxModel(dir);
+    }
+    console.warn(`tmbot: TMBOT_MODEL ${dir} has no model.onnx (see ml/tmbot/export_onnx.py)`);
   }
   const url = env.TMBOT_URL;
   return url !== undefined && url !== '' ? new ServiceModel(url) : undefined;

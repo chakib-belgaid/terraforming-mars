@@ -1,4 +1,4 @@
-# The game server with tmbot playing the seats named "tmbot...", in one image.
+# The game server with tmbot playing the seats named "tmbot...", in one image, without Python.
 #
 # Build from the repository root (the model is copied from ml/models/all-3):
 #   docker build -f ml/Dockerfile -t tmbot .
@@ -21,24 +21,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 WORKDIR /usr/src/app
 COPY ["package.json", "package-lock.json", "./"]
 RUN npm ci --omit=dev
+# Node runs one WebAssembly build of ONNX Runtime; the browser builds are most of its 140 MB.
+RUN find node_modules/onnxruntime-web/dist -type f ! -name 'ort.node.min.js' ! -name 'ort.node.min.mjs' \
+  ! -name 'ort-wasm-simd-threaded.mjs' ! -name 'ort-wasm-simd-threaded.wasm' -delete
 
 FROM node:${NODE_VERSION}
-RUN apt-get update && apt-get install -y --no-install-recommends python3 \
-  && rm -rf /var/lib/apt/lists/*
-COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
-
 WORKDIR /usr/src/app
-COPY ["ml/pyproject.toml", "ml/uv.lock", "ml/"]
-RUN cd ml && UV_PROJECT_ENVIRONMENT=/opt/tmbot UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 \
-  uv sync --frozen --no-dev --no-install-project --python /usr/bin/python3
-
 COPY ["package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/build ./build
 COPY --from=builder /usr/src/app/assets ./assets
-COPY ml/tmbot ml/tmbot
-COPY ml/models/all-3 ml/model
-COPY ml/docker-entrypoint.sh /usr/local/bin/tmbot-entrypoint
+COPY ["ml/models/all-3/model.onnx", "ml/models/all-3/cards.json", "ml/model/"]
+# Fails the build if ONNX Runtime cannot load the model with the files kept above.
+RUN node -e "require('onnxruntime-web').InferenceSession.create(require('fs').readFileSync('ml/model/model.onnx'))\
+  .then((s) => console.log('model loads:', s.inputNames.length, 'inputs'))"
 
 RUN useradd --system --home-dir /usr/src/app tfm && mkdir db && chown tfm db
 USER tfm
@@ -46,4 +42,4 @@ USER tfm
 ENV TMBOT_MODEL=/usr/src/app/ml/model
 VOLUME /usr/src/app/db
 EXPOSE 8080
-ENTRYPOINT ["tmbot-entrypoint"]
+CMD ["node", "build/src/server/server.js"]
