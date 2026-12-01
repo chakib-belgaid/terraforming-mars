@@ -317,8 +317,12 @@ uv run python -m tmbot.export_onnx models/all-3
 - `tmbot.export_onnx` writes `model.onnx` (5.1 MB, opset 20) into the model directory. Its inputs
   are the encoders' arrays with a `batch` axis, `choices` as the second axis of `choice_*` and
   `choice_mask`, and integer ids as int32. Its outputs are `logits` `[batch, choices]` and `value`
-  `[batch, 2]` (win logit, VP margin / 20). The encoders are Python only, so a runtime elsewhere
-  (Node, a phone) needs them ported.
+  `[batch, 2]` (win logit, VP margin / 20).
+- `src/server/bots/Encoder.ts` ports the encoders to TypeScript: `encodeDecision` turns a decision
+  into those inputs, named as in the graph, for onnxruntime in Node. On 13,048 decisions from
+  harness games (two to five players, nine boards, every expansion, with and without the draft)
+  every input equals the Python encoding exactly. `tests/test_encode_ts.py` repeats the check on
+  two games.
 
 Checked on `all-3`, over 2,048 decisions of its last self-play iteration:
 

@@ -7,8 +7,8 @@ The graph takes the arrays `StateEncoder` and `ChoiceEncoder` produce, each with
 decision axis (`batch`): `state_*`, `choice_*` (whose second axis is the decision's choices,
 `choices`), `prompt` and `choice_mask` (1 for a real choice, 0 for padding). Integer inputs are
 int32. It returns `logits` `[batch, choices]` and `value` `[batch, 2]`: the win logit and the VP
-margin / 20. The encoders stay in Python, so a runtime elsewhere needs them ported. Needs the
-`torch` extra: `uv sync --extra torch`.
+margin / 20. src/server/bots/Encoder.ts builds the same inputs in TypeScript. Needs the `torch`
+extra: `uv sync --extra torch`.
 """
 
 from __future__ import annotations
