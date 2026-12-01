@@ -22,7 +22,7 @@ export class ApiTmbot extends Handler {
 
   public override async get(_req: Request, res: Response, ctx: Context): Promise<void> {
     if (!this.driver.enabled) {
-      throw RouteError.badRequest('The bot is off: start the server with TMBOT_URL set.');
+      throw RouteError.badRequest('The bot is off: start the server with TMBOT_MODEL or TMBOT_URL set.');
     }
     const playerId = ctx.urlParams.playerId('id');
     const release = ctx.urlParams.stringOrUndefined('release') === 'true';

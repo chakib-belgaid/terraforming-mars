@@ -9,17 +9,15 @@ import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
 import {describeSpaces, observe} from '@/server/harness/Observation';
-import {Decision, DecisionContext} from '@/server/harness/Policy';
+import {DecisionContext} from '@/server/harness/Policy';
+import {BotDecision, IModel, modelFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
 const MAX_MOVES_PER_WAKE = 2000;
 /** Rejected responses tolerated for one input before the bot gives up until the next wake. */
 const MAX_REJECTIONS = 3;
-const SERVICE_TIMEOUT_MS = 10_000;
-/** How long to wait before telling the log again that the model service is unreachable. */
+/** How long to wait before telling the log again that the model cannot answer. */
 const ERROR_LOG_INTERVAL_MS = 60_000;
-
-type Fetch = typeof fetch;
 
 /* The input `player` must answer before the game goes on, if any. */
 function requiredInput(player: IPlayer): PlayerInput | undefined {
@@ -31,31 +29,30 @@ function requiredInput(player: IPlayer): PlayerInput | undefined {
  * Plays bot seats with a trained model: seats whose player name starts with "tmbot", and seats
  * handed to the bot with `assign` (the `api/tmbot` route).
  *
- * Active only when the `TMBOT_URL` environment variable names a model service (see
- * ml/tmbot/serve.py). When the service cannot answer, the built-in heuristic decides instead,
- * so a bot seat never blocks the game. Routes call `wake` with the live game after anything
- * that may hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
+ * Active only when the environment names a model (see `modelFromEnvironment`): `TMBOT_MODEL`, a
+ * model directory with `model.onnx` run in this process, or `TMBOT_URL`, a model service (see
+ * ml/tmbot/serve.py). When the model cannot answer, the built-in heuristic decides instead, so a
+ * bot seat never blocks the game. Routes call `wake` with the live game after anything that may
+ * hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
  * (default db/tmbot-seats.json), so they survive restarts.
  */
 export class BotDriver {
   public static readonly INSTANCE = new BotDriver(
-    process.env.TMBOT_URL,
+    modelFromEnvironment(),
     Number(process.env.TMBOT_DELAY_MS ?? 0),
-    fetch,
     process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'));
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
   private readonly fallback = new HeuristicPolicy();
   private step = 0;
-  private lastServiceError = 0;
+  private lastModelError = 0;
   /** Player ids of seats handed to the bot. */
   private readonly seats: Set<PlayerId>;
 
   constructor(
-    private readonly url: string | undefined,
+    private readonly model: IModel | undefined,
     private readonly delayMs: number = 0,
-    private readonly fetchFn: Fetch = fetch,
     private readonly seatsFile: string | undefined = undefined,
   ) {
     this.seats = new Set(this.readSeats());
@@ -101,7 +98,7 @@ export class BotDriver {
 
   /** True when bot seats are played. */
   public get enabled(): boolean {
-    return this.url !== undefined && this.url !== '';
+    return this.model !== undefined;
   }
 
   /** True when `player`'s seat belongs to the bot. */
@@ -173,7 +170,7 @@ export class BotDriver {
   }
 
   private async ask(game: IGame, player: IPlayer, prompt: string, choices: ReadonlyArray<Choice>, input: PlayerInput): Promise<number> {
-    const decision: Decision = {
+    const decision: BotDecision = {
       gameId: game.id,
       step: this.step++,
       generation: game.generation,
@@ -185,30 +182,26 @@ export class BotDriver {
       spaces: describeSpaces(game, player, choices.map((choice) => choice.response)),
     };
     const context: DecisionContext = {game, player, input, choices};
-    const choice = await this.askService(decision);
+    const choice = await this.askModel(decision);
     return choice ?? this.fallback.choose(decision, context);
   }
 
-  /* The model service's pick, or undefined when it cannot give a valid one. */
-  private async askService(decision: Decision): Promise<number | undefined> {
+  /* The model's pick, or undefined when it cannot give a valid one. */
+  private async askModel(decision: BotDecision): Promise<number | undefined> {
+    if (this.model === undefined) {
+      return undefined;
+    }
     try {
-      const response = await this.fetchFn(`${this.url}/decide`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({decision}),
-        signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS),
-      });
-      const body: unknown = await response.json();
-      const choice = (typeof body === 'object' && body !== null) ? (body as {choice?: unknown}).choice : undefined;
-      if (response.ok && typeof choice === 'number' && Number.isInteger(choice) && choice >= 0 && choice < decision.choices.length) {
+      const choice = await this.model.choose(decision);
+      if (Number.isInteger(choice) && choice >= 0 && choice < decision.choices.length) {
         return choice;
       }
-      throw new Error(`unusable answer ${JSON.stringify(body)}`);
+      throw new Error(`choice ${choice} is not one of the ${decision.choices.length} offered`);
     } catch (err) {
       const now = Date.now();
-      if (now - this.lastServiceError > ERROR_LOG_INTERVAL_MS) {
-        this.lastServiceError = now;
-        console.warn(`tmbot: model service at ${this.url} failed (${err instanceof Error ? err.message : err}); using the heuristic`);
+      if (now - this.lastModelError > ERROR_LOG_INTERVAL_MS) {
+        this.lastModelError = now;
+        console.warn(`tmbot: ${this.model.description} failed (${err instanceof Error ? err.message : err}); using the heuristic`);
       }
       return undefined;
     }

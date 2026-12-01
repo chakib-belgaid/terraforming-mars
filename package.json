@@ -60,6 +60,7 @@
   },
   "optionalDependencies": {
     "better-sqlite3": "^12.10.0",
+    "onnxruntime-web": "^1.31.1",
     "pg": "^8.19.0"
   },
   "scripts": {

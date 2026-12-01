@@ -348,6 +348,22 @@ twice, as the state and choice encoders share it.
 
 ## Play against it
 
+The game server can run a model itself, given a model directory that holds `model.onnx` (from
+`tmbot.export_onnx`; `models/all-3` has one). Port 8080 may be taken (for instance by a Docker
+container), so this uses 8090 and serves the built client (`npm run build:client` once first):
+
+```bash
+PORT=8090 TMBOT_MODEL=ml/models/all-3 npx tsx src/server/server.ts
+```
+
+It needs no Python: it encodes decisions in TypeScript and runs the model with `onnxruntime-web`,
+an optional npm dependency that `npm ci` installs. The model loads in about 150 ms and answers in
+under a millisecond per decision on an M5. Over 8,826 harness decisions it picked the same choice
+as MLX in 8,823; in the other 3 the top two choices scored within 2e-6 of each other. A two-bot
+game on Amazonis Planitia with it played 18 generations to the end in a few seconds.
+
+Or serve the model from Python:
+
 1. Serve a model (listens on 127.0.0.1 only):
 
    ```bash
@@ -377,9 +393,10 @@ survive restarts (in Docker, that file is in the `tm-db` volume).
 
 `src/server/bots/BotDriver.ts` drives bot seats inside the game server: after a player's input,
 after game creation, and on the clients' regular polls (which also resumes bots after a
-restart). Each decision goes to the model service; if it cannot answer, the built-in
-heuristic decides instead, so a bot seat never blocks the game. Without `TMBOT_URL` nothing
-changes. `TMBOT_DELAY_MS` adds a pause between bot moves.
+restart). Each decision goes to the model: in process when `TMBOT_MODEL` names a directory with
+`model.onnx`, or else to the model service at `TMBOT_URL`. If the model cannot answer, the
+built-in heuristic decides instead, so a bot seat never blocks the game. Without either variable
+nothing changes. `TMBOT_DELAY_MS` adds a pause between bot moves.
 
 ### With Docker
 

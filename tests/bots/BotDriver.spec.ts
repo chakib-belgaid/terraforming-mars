@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
+import {ServiceModel} from '@/server/bots/Model';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
@@ -31,7 +32,7 @@ const unreachable = (async () => {
 describe('BotDriver', () => {
   it('recognizes bot seats by name', () => {
     const [, human, bot] = newGame();
-    const driver = new BotDriver('http://model', 0, unreachable);
+    const driver = new BotDriver(new ServiceModel('http://model', unreachable), 0);
 
     expect(driver.isBot(bot)).is.true;
     expect(driver.isBot(human)).is.false;
@@ -42,22 +43,22 @@ describe('BotDriver', () => {
     const other = new Player('bob', 'green', false, 0, 'p-green-assign');
     const game = Game.newInstance('g-assign', [human, other], human, 's-assign', {}, new SeededRandom(0.5));
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
-    const driver = new BotDriver('http://model', 0, unreachable, file);
+    const driver = new BotDriver(new ServiceModel('http://model', unreachable), 0, file);
 
     driver.assign(other);
     await driver.play(game);
 
     expect(other.getWaitingFor()).is.undefined;
     expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
-    expect(new BotDriver('http://model', 0, unreachable, file).isBot(other)).is.true;
+    expect(new BotDriver(new ServiceModel('http://model', unreachable), 0, file).isBot(other)).is.true;
 
     driver.release(other);
-    expect(new BotDriver('http://model', 0, unreachable, file).isBot(other)).is.false;
+    expect(new BotDriver(new ServiceModel('http://model', unreachable), 0, file).isBot(other)).is.false;
   });
 
   it('does nothing without a model service', async () => {
     const [game, , bot] = newGame();
-    const driver = new BotDriver(undefined, 0, unreachable);
+    const driver = new BotDriver(undefined);
 
     driver.wake(game);
     await new Promise((resolve) => setImmediate(resolve));
@@ -70,7 +71,7 @@ describe('BotDriver', () => {
     const [game, human, bot] = newGame();
     const asked: Array<unknown> = [];
 
-    await new BotDriver('http://model', 0, fakeService(0, asked)).play(game);
+    await new BotDriver(new ServiceModel('http://model', fakeService(0, asked)), 0).play(game);
 
     expect(bot.getWaitingFor()).is.undefined;
     expect(bot.pickedCorporationCard).is.not.undefined;
@@ -84,7 +85,7 @@ describe('BotDriver', () => {
   it('falls back to the heuristic when the service is unreachable', async () => {
     const [game, , bot] = newGame();
 
-    await new BotDriver('http://model', 0, unreachable).play(game);
+    await new BotDriver(new ServiceModel('http://model', unreachable), 0).play(game);
 
     expect(bot.getWaitingFor()).is.undefined;
     expect(bot.pickedCorporationCard).is.not.undefined;
@@ -96,7 +97,7 @@ describe('BotDriver', () => {
     const game = Game.newInstance('g-draft', [human, bot], human, 's-draft', {initialDraftVariant: true}, new SeededRandom(0.75));
     const asked: Array<unknown> = [];
 
-    await new BotDriver('http://model', 0, fakeService(0, asked)).play(game);
+    await new BotDriver(new ServiceModel('http://model', fakeService(0, asked)), 0).play(game);
 
     expect(asked).has.length(1);
     expect(bot.getWaitingFor()?.optional).is.true;
@@ -106,7 +107,7 @@ describe('BotDriver', () => {
   it('ignores answers outside the choices', async () => {
     const [game, , bot] = newGame();
 
-    await new BotDriver('http://model', 0, fakeService(10_000, [])).play(game);
+    await new BotDriver(new ServiceModel('http://model', fakeService(10_000, [])), 0).play(game);
 
     expect(bot.pickedCorporationCard).is.not.undefined;
   });

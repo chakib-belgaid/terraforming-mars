@@ -1,0 +1,73 @@
+import {expect} from 'chai';
+import * as path from 'path';
+import {BotDriver} from '@/server/bots/BotDriver';
+import {BotDecision, IModel, OnnxModel, ServiceModel, modelFromEnvironment} from '@/server/bots/Model';
+import {Game} from '@/server/Game';
+import {Player} from '@/server/Player';
+import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
+import {SeededRandom} from '@/common/utils/Random';
+
+const ALL_3 = path.join('ml', 'models', 'all-3');
+
+/* A model that counts the answers and failures of `inner`. */
+class Counting implements IModel {
+  public answers = 0;
+  public failures = 0;
+
+  constructor(private readonly inner: IModel) {}
+
+  public get description(): string {
+    return this.inner.description;
+  }
+
+  public async choose(decision: BotDecision): Promise<number> {
+    try {
+      const choice = await this.inner.choose(decision);
+      this.answers++;
+      return choice;
+    } catch (err) {
+      this.failures++;
+      throw err;
+    }
+  }
+}
+
+function newGame(id: string) {
+  const human = new Player('human', 'red', false, 0, `p-red-${id}`);
+  const bot = new Player('tmbot', 'blue', false, 0, `p-blue-${id}`);
+  const game = Game.newInstance(`g-${id}`, [human, bot], human, `s-${id}`, {}, new SeededRandom(0.25));
+  return {game, human, bot};
+}
+
+describe('Model', () => {
+  it('runs a model directory with model.onnx in process, or else uses the service', () => {
+    expect(modelFromEnvironment({TMBOT_MODEL: ALL_3, TMBOT_URL: 'http://model'})).instanceOf(OnnxModel);
+    expect(modelFromEnvironment({TMBOT_MODEL: 'no/such/model', TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
+    expect(modelFromEnvironment({TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
+    expect(modelFromEnvironment({})).is.undefined;
+  });
+
+  it('plays a bot seat with the exported model', async () => {
+    const {game, human, bot} = newGame('onnx');
+    const model = new Counting(new OnnxModel(ALL_3));
+
+    await new BotDriver(model).play(game);
+
+    expect(model.failures).eq(0);
+    expect(model.answers).is.greaterThan(0);
+    expect(bot.getWaitingFor()).is.undefined;
+    expect(bot.pickedCorporationCard).is.not.undefined;
+    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
+  });
+
+  it('falls back to the heuristic when the model cannot load', async () => {
+    const {game, bot} = newGame('no-onnx');
+    const model = new Counting(new OnnxModel('no/such/model'));
+
+    await new BotDriver(model).play(game);
+
+    expect(model.answers).eq(0);
+    expect(model.failures).is.greaterThan(0);
+    expect(bot.pickedCorporationCard).is.not.undefined;
+  });
+});
