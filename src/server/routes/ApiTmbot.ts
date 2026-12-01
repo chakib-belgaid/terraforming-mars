@@ -5,22 +5,29 @@ import {Context} from './IHandler';
 import {Request} from '../Request';
 import {Response} from '../Response';
 import {RouteError} from './RouteError';
+import {BotStatusModel} from '@/common/models/BotStatusModel';
 
 /**
  * Hands a seat to the bot, or gives it back with `release=true`.
  *
  * Takes the seat's player id, the same secret that is in the seat's link, so anyone who could
  * play the seat can let the bot play it. A GET, like `Autopass`, so the link can be pasted into a
- * browser.
+ * browser. Without a player id, it answers whether the bot is on, as a `BotStatusModel`.
  */
 export class ApiTmbot extends Handler {
   public static readonly INSTANCE = new ApiTmbot();
 
-  private constructor(private readonly driver: BotDriver = BotDriver.INSTANCE) {
+  /** @param driver for testing */
+  constructor(private readonly driver: BotDriver = BotDriver.INSTANCE) {
     super();
   }
 
   public override async get(_req: Request, res: Response, ctx: Context): Promise<void> {
+    if (ctx.urlParams.stringOrUndefined('id') === undefined) {
+      const status: BotStatusModel = {enabled: this.driver.enabled};
+      responses.writeJson(res, ctx, status);
+      return;
+    }
     if (!this.driver.enabled) {
       throw RouteError.badRequest('The bot is off: start the server with TMBOT_MODEL or TMBOT_URL set.');
     }

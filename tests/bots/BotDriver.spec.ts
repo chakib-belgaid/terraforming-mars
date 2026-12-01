@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
-import {ServiceModel} from '@/server/bots/Model';
+import {BotDecision, IModel, ServiceModel} from '@/server/bots/Model';
+import {observe} from '@/server/harness/Observation';
+import {Color} from '@/common/Color';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
@@ -80,6 +82,37 @@ describe('BotDriver', () => {
     const decision = (asked[0] as {decision: {color: string, observation: {hand: unknown}}}).decision;
     expect(decision.color).eq('blue');
     expect(decision.observation).to.have.property('hand');
+  });
+
+  it('plays each bot seat from that seat alone', async () => {
+    const human = new Player('human', 'red', false, 0, 'p-red-two-bots');
+    const first = new Player('tmbot 1', 'blue', false, 0, 'p-blue-two-bots');
+    const second = new Player('tmbot 2', 'green', false, 0, 'p-green-two-bots');
+    const game = Game.newInstance('g-two-bots', [human, first, second], human, 's-two-bots', {}, new SeededRandom(0.5));
+    const offered = new Map<Color, Array<string>>();
+    const model: IModel = {
+      description: 'a model that checks what each seat is shown',
+      async choose(decision: BotDecision): Promise<number> {
+        const seat = game.players.find((player) => player.color === decision.color);
+        expect(seat).is.not.undefined;
+        if (seat !== undefined) {
+          expect(decision.observation).deep.eq(observe(game, seat));
+        }
+        if (decision.prompt === 'Select corporation') {
+          offered.set(decision.color, decision.choices.map((choice) => choice.label));
+        }
+        return 0;
+      },
+    };
+
+    await new BotDriver(model, 0).play(game);
+
+    expect(first.getWaitingFor()).is.undefined;
+    expect(second.getWaitingFor()).is.undefined;
+    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
+    for (const bot of [first, second]) {
+      expect(offered.get(bot.color)).deep.eq(bot.dealtCorporationCards.map((card) => `cards ${card.name}`));
+    }
   });
 
   it('falls back to the heuristic when the service is unreachable', async () => {

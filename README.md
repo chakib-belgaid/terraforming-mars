@@ -31,10 +31,11 @@ every measurement.
 docker run -d --name tmbot -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db chakibmed/tmbot
 ```
 
-Open http://localhost:8080/new-game, name a seat `tmbot` (any name starting with "tmbot" works) and
-create the game: that seat plays itself. To hand a seat of a game already running to the bot, open
-`http://localhost:8080/api/tmbot?id=PLAYER_ID` with the id from that seat's player link; add
-`&release=true` to take it back.
+Open http://localhost:8080/new-game, click **Add bot** once for each bot you want (it seats
+"tmbot 1", "tmbot 2", ...; any seat named "tmbot..." works too) and create the game: each bot seat
+plays itself, from its own hand and the public board. To hand a seat of a game already running to
+the bot, open `http://localhost:8080/api/tmbot?id=PLAYER_ID` with the id from that seat's player
+link; add `&release=true` to take it back.
 
 The image holds the game server and the model, which the server runs itself (no Python), on the
 CPU of Intel and ARM machines, Apple Silicon included. Games are kept in the `tmbot-db` volume.

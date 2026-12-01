@@ -1,4 +1,4 @@
-import {mount, shallowMount} from '@vue/test-utils';
+import {flushPromises, mount, shallowMount} from '@vue/test-utils';
 import {globalConfig} from '../getLocalVue';
 import {expect} from 'chai';
 import CreateGameForm from '@/client/components/create/CreateGameForm.vue';
@@ -274,5 +274,65 @@ describe('CreateGameForm', () => {
       penaltyPeriodMinutes: 2,
       penaltyVPPerPeriod: 1,
     });
+  });
+
+  it('offers Add bot only when the server plays bots', async () => {
+    const originalFetch = global.fetch;
+    try {
+      for (const enabled of [true, false]) {
+        global.fetch = (() => Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({enabled}),
+        } as Response)) as typeof fetch;
+        const wrapper = shallowMount(CreateGameForm, {
+          ...globalConfig,
+        });
+        await flushPromises();
+        expect(wrapper.find('.create-game-add-bot').exists()).eq(enabled);
+      }
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('seats each bot in a new seat with its own name', () => {
+    const wrapper = shallowMount(CreateGameForm, {
+      ...globalConfig,
+    });
+
+    wrapper.vm.addBot();
+    wrapper.vm.addBot();
+
+    expect(wrapper.vm.playersCount).eq(3);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'tmbot 1', 'tmbot 2']);
+  });
+
+  it('seats a bot in an unnamed seat before adding one', () => {
+    const wrapper = shallowMount(CreateGameForm, {
+      ...globalConfig,
+    });
+    wrapper.vm.playersCount = 3;
+    wrapper.vm.players[1].name = 'Bob';
+
+    wrapper.vm.addBot();
+
+    expect(wrapper.vm.playersCount).eq(3);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'Bob', 'tmbot 1']);
+  });
+
+  it('adds no bot when all six seats are named', () => {
+    const wrapper = shallowMount(CreateGameForm, {
+      ...globalConfig,
+    });
+    wrapper.vm.playersCount = 6;
+    wrapper.vm.players.forEach((player, index) => {
+      player.name = 'Player ' + index;
+    });
+
+    wrapper.vm.addBot();
+
+    expect(wrapper.vm.canAddBot).is.false;
+    expect(wrapper.vm.playersCount).eq(6);
+    expect(wrapper.vm.getPlayers.some((player) => player.name.startsWith('tmbot'))).is.false;
   });
 });

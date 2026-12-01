@@ -5,6 +5,7 @@ import {IPlayer} from '@/server/IPlayer';
 import {PlayerInput} from '@/server/PlayerInput';
 import {Phase} from '@/common/Phase';
 import {PlayerId} from '@/common/Types';
+import {isBotName} from '@/common/bots/botNames';
 import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
@@ -103,7 +104,7 @@ export class BotDriver {
 
   /** True when `player`'s seat belongs to the bot. */
   public isBot(player: IPlayer): boolean {
-    return /^tmbot/i.test(player.name) || this.seats.has(player.id);
+    return isBotName(player.name) || this.seats.has(player.id);
   }
 
   /** Starts playing every bot seat in `game` that has a decision to make, and returns at once. */

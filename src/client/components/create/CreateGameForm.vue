@@ -406,6 +406,7 @@
           <div class="create-game-players-cont">
             <div class="create-game-page-column">
               <h4 v-i18n>Players</h4>
+              <AppButton v-if="botsAvailable" class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
             </div>
             <div class="container">
               <div class="columns">
@@ -582,6 +583,11 @@ import {sanitizeEscapeVelocityOptions} from '@/common/game/escapeVelocity';
 import {validateNewGameConfig, validationDetails, ValidationErrors} from '@/common/game/validateNewGameConfig';
 import ValidationErrorsPopup from './ValidationErrorsPopup.vue';
 import {getPreferences, PreferencesManager} from '@/client/utils/PreferencesManager';
+import {nextBotName} from '@/common/bots/botNames';
+import {BotStatusModel} from '@/common/models/BotStatusModel';
+
+/** The most seats a game has, as the № of Players choices offer. */
+const MAX_PLAYERS = 6;
 
 type Refs = {
   file: HTMLInputElement;
@@ -592,6 +598,8 @@ type FormModel = {
   preludeToggled: boolean;
   uploading: boolean;
   previousViewport: string;
+  /** True when the server plays bot seats. */
+  botsAvailable: boolean;
 };
 
 export default defineComponent({
@@ -603,6 +611,7 @@ export default defineComponent({
       preludeToggled: false,
       uploading: false,
       previousViewport: '',
+      botsAvailable: false,
     };
   },
   components: {
@@ -670,6 +679,7 @@ export default defineComponent({
   mounted() {
     setDocumentTitle('Create New Game');
     this.restoreLastSettings();
+    this.loadBotStatus();
 
     // Set the viewport width to width=device-width on the create game form so mobile browsers use their actual CSS viewport width.
     // The current global viewport is width=1260, which prevents the create game form from using the device width on phones.
@@ -784,6 +794,14 @@ export default defineComponent({
     getPlayers(): Array<NewPlayerModel> {
       return this.players.slice(0, this.playersCount);
     },
+    /* The first unnamed seat after the first, where a bot goes before a new seat is added. */
+    emptyOpponentSeat(): number | undefined {
+      const index = this.getPlayers.findIndex((player, i) => i > 0 && player.name.trim() === '');
+      return index === -1 ? undefined : index;
+    },
+    canAddBot(): boolean {
+      return this.emptyOpponentSeat !== undefined || this.playersCount < MAX_PLAYERS;
+    },
     isPoliticalAgendasExtensionEnabled(): Boolean {
       return this.politicalAgendasExtension !== 'Standard';
     },
@@ -792,6 +810,29 @@ export default defineComponent({
     },
   },
   methods: {
+    async loadBotStatus() {
+      try {
+        const response = await fetch(paths.API_TMBOT);
+        if (response.ok) {
+          const status: BotStatusModel = await response.json();
+          this.botsAvailable = status.enabled === true;
+        }
+      } catch {
+        // A server that cannot say plays no bots.
+      }
+    },
+    /** Seats a bot, named "tmbot N", in the first unnamed seat after the first, or in a new seat. */
+    addBot() {
+      let index = this.emptyOpponentSeat;
+      if (index === undefined) {
+        if (this.playersCount >= MAX_PLAYERS) {
+          return;
+        }
+        index = this.playersCount;
+        this.playersCount++;
+      }
+      this.players[index].name = nextBotName(this.getPlayers.map((player) => player.name));
+    },
     restoreLastSettings() {
       if (!this.rememberSettings) {
         return;
