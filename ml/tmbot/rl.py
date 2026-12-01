@@ -15,6 +15,9 @@ Each iteration:
 on its own, with its metrics suffixed `_3p`, `_4p`, ... `--boards "tharsis,amazonis planitia"`
 rotates boards game by game, in self-play and in evaluation.
 
+`--backend torch` fine-tunes with PyTorch (CUDA, MPS or the CPU; needs the `torch` extra). Self-play
+and evaluation run the model with MLX either way: both backends read and write the same files.
+
 Seeds never repeat across iterations of a run, and never overlap the evaluation seeds. Give each
 run its own `--seed` base.
 """
@@ -27,7 +30,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from tmbot.cards import CardTable
 from tmbot.dataset import build
@@ -81,12 +84,24 @@ def evaluate_tables(model_dir: Path, games: int, players: Sequence[int], opponen
     return results
 
 
+def trainer(backend: str) -> Callable[..., dict[str, float]]:
+    """The `train` function of `backend`, "mlx" or "torch"."""
+    if backend == "torch":
+        # Imported here: PyTorch is an optional extra.
+        from tmbot.torch_train import train as torch_train
+        return torch_train
+    if backend != "mlx":
+        raise ValueError(f"unknown backend {backend!r}")
+    return train
+
+
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
         beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 1.0,
         normalize: bool = False, league: bool = False, expansions: str = "corpera", players: Sequence[int] = (2,),
-        draft: bool = False, boards: Sequence[str] = ("tharsis",)) -> list[dict[str, float]]:
+        draft: bool = False, boards: Sequence[str] = ("tharsis",), backend: str = "mlx") -> list[dict[str, float]]:
     """Runs the loop. With `league`, earlier checkpoints of this run join the opponents, and each
     new model is also scored head to head against the run's starting model."""
+    fine_tune = trainer(backend)
     out.mkdir(parents=True, exist_ok=True)
     history_path = out / "history.jsonl"
     current = out / "iter-00"
@@ -114,8 +129,8 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         build(logs, shards, cards, lam=lam)
         shutil.copy(current / "cards.json", shards / "cards.json")
         nxt = out / f"iter-{iteration:02d}"
-        train(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta, validation=0.05,
-              normalize_advantages=normalize)
+        fine_tune(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta,
+                  validation=0.05, normalize_advantages=normalize)
         metrics = evaluate_tables(nxt, eval_games, players, **table)
         if league:
             versus_start = evaluate_tables(nxt, eval_games, players, opponent=f"model:{start}", **table)
@@ -155,10 +170,11 @@ def main() -> None:
                         help='boards for self-play and evaluation, e.g. "tharsis,amazonis planitia"')
     parser.add_argument("--league", action="store_true",
                         help="also play recent checkpoints of this run, and score each model against the start")
+    parser.add_argument("--backend", choices=("mlx", "torch"), default="mlx", help="what fine-tunes the model")
     args = parser.parse_args()
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
         args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions,
-        args.players, args.draft, args.boards)
+        args.players, args.draft, args.boards, args.backend)
 
 
 if __name__ == "__main__":

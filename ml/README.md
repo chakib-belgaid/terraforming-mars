@@ -297,6 +297,51 @@ against the heuristics everywhere except Tharsis at four and five players, where
 points behind. It replaced `p345-1` as `models/current` (copied to `models/all-3`). Its margin over
 the best heuristic is still negative at three to five players on all boards.
 
+## PyTorch and ONNX
+
+The MLX code is the reference. A PyTorch model and trainer read and write the same model
+directories (`model.safetensors`, `config.json`, `cards.json`), so a model trained by either plays,
+serves and self-plays with the other. They need the `torch` extra, which the Docker image leaves out:
+
+```bash
+uv sync --extra torch
+uv run python -m tmbot.torch_train data/shards --out models/imitation-torch --epochs 4
+uv run python -m tmbot.rl --init models/all-3 --out runs/torch-1 --backend torch --iterations 6 --games 3000
+uv run python -m tmbot.export_onnx models/all-3
+```
+
+- `tmbot.torch_train` takes the options of `tmbot.train`, plus `--device` (default: CUDA, then MPS,
+  then the CPU).
+- `tmbot.rl --backend torch` fine-tunes with PyTorch. Self-play and evaluation still run the model
+  with MLX, on the CPU under Linux.
+- `tmbot.export_onnx` writes `model.onnx` (5.1 MB, opset 20) into the model directory. Its inputs
+  are the encoders' arrays with a `batch` axis, `choices` as the second axis of `choice_*` and
+  `choice_mask`, and integer ids as int32. Its outputs are `logits` `[batch, choices]` and `value`
+  `[batch, 2]` (win logit, VP margin / 20). The encoders are Python only, so a runtime elsewhere
+  (Node, a phone) needs them ported.
+
+Checked on `all-3`, over 2,048 decisions of its last self-play iteration:
+
+| Compared with MLX on the CPU | Largest logit difference | Largest value difference | Same top choice |
+| --- | --- | --- | --- |
+| PyTorch | 7.6e-6 | 1.4e-5 | 2,048 of 2,048 |
+| ONNX in onnxruntime | 3.1e-5 | 2.0e-5 | 2,048 of 2,048 |
+
+MLX on the GPU differs from both by up to 0.16 in logits, since it multiplies float32 matrices at
+lower precision; it still picks the same choice in all 2,048. The model service runs on the CPU.
+
+One epoch fine-tuning `all-3` on those 280,000 decisions (learning rate 1e-4, AWR β 1.0,
+normalized advantages), one run each on an M5:
+
+| Backend | Wall time | Held-out agreement | Win prediction |
+| --- | --- | --- | --- |
+| MLX, GPU | 83 s | 88.6% | 75.4% |
+| PyTorch, MPS | 62 s | 88.8% | 75.6% |
+
+The runs are not step-for-step identical: PyTorch's AdamW corrects the moments' startup bias and
+MLX's does not by default. PyTorch counts 1.19M parameters; MLX's 1.32M counts the card encoder
+twice, as the state and choice encoders share it.
+
 ## Play against it
 
 1. Serve a model (listens on 127.0.0.1 only):
