@@ -2,10 +2,10 @@ import * as fs from 'fs';
 import * as zlib from 'zlib';
 import {Writable} from 'stream';
 import {parseArgs} from 'util';
-import {DEFAULT_EXPANSIONS} from '@/common/cards/GameModule';
 import {BoardName} from '@/common/boards/BoardName';
 import {GameOptions} from '@/server/game/GameOptions';
 import {installHarnessEnvironment} from './Environment';
+import {ExpansionMix} from './ExpansionMix';
 import {GameResult, runGame} from './GameRunner';
 import {FirstChoicePolicy, IPolicy, RandomPolicy} from './Policy';
 import {HeuristicPolicy} from './HeuristicPolicy';
@@ -19,7 +19,9 @@ Usage: npx tsx src/server/harness/cli.ts [options]
   --seed N          Seed of the first game; game i uses seed + i (default 1)
   --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE or stdio
                     (default random,random). NOISE adds up to that many M€ of jitter per choice.
-  --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera)
+  --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera).
+                    A name ending in ? is on in about half the games, as the seed decides, e.g.
+                    "corpera,prelude,venus?,colonies?".
   --boards LIST     Boards to play on, e.g. tharsis or "tharsis,amazonis planitia" (default tharsis).
                     With several, the game with seed s plays on board s mod their count.
   --draft           Use the draft variant
@@ -30,22 +32,6 @@ Usage: npx tsx src/server/harness/cli.ts [options]
 
 With a stdio seat, decisions go to stdout as JSON lines and each needs a {"choice": n} line on stdin.
 The summary always goes to stderr.`;
-
-type Expansion = keyof typeof DEFAULT_EXPANSIONS;
-
-function expansionsFrom(list: string): GameOptions['expansions'] {
-  const expansions: Record<Expansion, boolean> = {...DEFAULT_EXPANSIONS};
-  for (const key of Object.keys(expansions) as Array<Expansion>) {
-    expansions[key] = false;
-  }
-  for (const name of list.split(',').map((s) => s.trim()).filter((s) => s !== '')) {
-    if (!(name in expansions)) {
-      throw new Error(`Unknown expansion ${name}. Known: ${Object.keys(expansions).join(', ')}`);
-    }
-    expansions[name as Expansion] = true;
-  }
-  return expansions;
-}
 
 function boardsFrom(list: string): Array<BoardName> {
   return list.split(',').map((s) => s.trim()).filter((s) => s !== '').map((name) => {
@@ -98,8 +84,8 @@ async function main() {
   const games = Number(values.games);
   const firstSeed = Number(values.seed);
   const boards = boardsFrom(values.boards);
+  const expansions = ExpansionMix.parse(values.expansions);
   const gameOptions: Partial<GameOptions> = {
-    expansions: expansionsFrom(values.expansions),
     draftVariant: values.draft,
   };
   const log = values.log === undefined ? undefined : openLog(values.log);
@@ -124,7 +110,7 @@ async function main() {
     });
     const observe = values['observe-full'] ? 'full' : values.observe;
     const boardName = boards[seed % boards.length];
-    const result = await runGame({seed, gameOptions: {...gameOptions, boardName}, observe}, policies, (decision, choice) => {
+    const result = await runGame({seed, gameOptions: {...gameOptions, boardName, expansions: expansions.forSeed(seed)}, observe}, policies, (decision, choice) => {
       log?.write(JSON.stringify({type: 'decision', decision, choice}) + '\n');
     });
     results.push(result);

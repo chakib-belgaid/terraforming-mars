@@ -162,7 +162,8 @@ def main() -> None:
     parser.add_argument("--lam", type=float, default=1.0,
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
     parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
-    parser.add_argument("--expansions", default="corpera", help="expansions for self-play and evaluation")
+    parser.add_argument("--expansions", default="corpera",
+                        help='expansions for self-play and evaluation; one ending in "?" is on in about half the games')
     parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),
                         help="players per game in self-play and evaluation, or several sizes, e.g. 3,4,5")
     parser.add_argument("--draft", action="store_true", help="use the draft variant in self-play and evaluation")
