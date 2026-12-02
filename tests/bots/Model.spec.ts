@@ -7,7 +7,7 @@ import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
 
-const ALL_3 = path.join('ml', 'models', 'all-3');
+const MIX_1 = path.join('ml', 'models', 'mix-1');
 
 /* A model that counts the answers and failures of `inner`. */
 class Counting implements IModel {
@@ -41,7 +41,7 @@ function newGame(id: string) {
 
 describe('Model', () => {
   it('runs a model directory with model.onnx in process, or else uses the service', () => {
-    expect(modelFromEnvironment({TMBOT_MODEL: ALL_3, TMBOT_URL: 'http://model'})).instanceOf(OnnxModel);
+    expect(modelFromEnvironment({TMBOT_MODEL: MIX_1, TMBOT_URL: 'http://model'})).instanceOf(OnnxModel);
     expect(modelFromEnvironment({TMBOT_MODEL: 'no/such/model', TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({})).is.undefined;
@@ -49,7 +49,7 @@ describe('Model', () => {
 
   it('plays a bot seat with the exported model', async () => {
     const {game, human, bot} = newGame('onnx');
-    const model = new Counting(new OnnxModel(ALL_3));
+    const model = new Counting(new OnnxModel(MIX_1));
 
     await new BotDriver(model).play(game);
 

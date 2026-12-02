@@ -20,10 +20,11 @@
 ## This fork: tmbot, an AI player
 
 This fork adds tmbot, a small policy network trained by self-play that plays any seat named
-"tmbot...". Its model, `all-3`, trained on all 12 boards at two to five drafted players with
-Corporate Era, Prelude and Prelude 2. Against the built-in heuristic bot it wins 66% of two-player
-games across the boards and 89% on Tharsis; [ml/README.md](ml/README.md) has the training and
-every measurement.
+"tmbot...". Its model, `mix-1`, trained on all 12 boards at two to five drafted players with
+Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos each in about
+half the games. Against the built-in heuristic bot it wins 68% of two-player games across the
+boards with Corporate Era, Prelude and Prelude 2, and 58% with the other four mixed in;
+[ml/README.md](ml/README.md) has the training and every measurement.
 
 ### Play against it with Docker
 

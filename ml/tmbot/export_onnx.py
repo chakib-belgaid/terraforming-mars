@@ -1,7 +1,7 @@
 """Exports a saved model to ONNX, for runtimes without MLX or PyTorch (onnxruntime, browsers, phones).
 
-    python -m tmbot.export_onnx models/all-3                 # writes models/all-3/model.onnx
-    python -m tmbot.export_onnx models/all-3 --out tmbot.onnx
+    python -m tmbot.export_onnx models/mix-1                 # writes models/mix-1/model.onnx
+    python -m tmbot.export_onnx models/mix-1 --out tmbot.onnx
 
 The graph takes the arrays `StateEncoder` and `ChoiceEncoder` produce, each with a leading
 decision axis (`batch`): `state_*`, `choice_*` (whose second axis is the decision's choices,

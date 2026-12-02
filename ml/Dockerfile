@@ -1,6 +1,6 @@
 # The game server with tmbot playing the seats named "tmbot...", in one image, without Python.
 #
-# Build from the repository root (the model is copied from ml/models/all-3):
+# Build from the repository root (the model is copied from ml/models/mix-1):
 #   docker build -f ml/Dockerfile -t tmbot .
 ARG NODE_VERSION=26-trixie-slim
 
@@ -31,7 +31,7 @@ COPY ["package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/build ./build
 COPY --from=builder /usr/src/app/assets ./assets
-COPY ["ml/models/all-3/model.onnx", "ml/models/all-3/cards.json", "ml/model/"]
+COPY ["ml/models/mix-1/model.onnx", "ml/models/mix-1/cards.json", "ml/model/"]
 # Fails the build if ONNX Runtime cannot load the model with the files kept above.
 RUN node -e "require('onnxruntime-web').InferenceSession.create(require('fs').readFileSync('ml/model/model.onnx'))\
   .then((s) => console.log('model loads:', s.inputNames.length, 'inputs'))"

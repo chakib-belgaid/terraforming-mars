@@ -297,6 +297,47 @@ against the heuristics everywhere except Tharsis at four and five players, where
 points behind. It replaced `p345-1` as `models/current` (copied to `models/all-3`). Its margin over
 the best heuristic is still negative at three to five players on all boards.
 
+### Venus, Colonies, Turmoil and Promos
+
+An expansion in `--expansions` that ends in `?` is on in about half the games, as each game's seed
+decides, independently of the board. `mix-1` fine-tuned `all-3` for 10 iterations with Corporate
+Era, Prelude and Prelude 2 in every game and Venus Next, Colonies, Turmoil and Promos each in about
+half, so the games cover all 16 combinations, on `all-3`'s boards. It took about seven hours on an
+M5, as these games run longer:
+
+```bash
+uv run python -m tmbot.rl --init models/all-3 --out runs/mix-1 --iterations 10 --workers 20 \
+    --eval-games 60 --lam 0.8 --normalize --beta 1.0 --league --seed 220000000 \
+    --expansions "corpera,prelude,prelude2,venus?,colonies?,turmoil?,promo?" --players 2,3,4,5 --draft \
+    --boards "tharsis,hellas,tharsis,elysium,tharsis,utopia planitia,vastitas borealis nova,tharsis,terra cimmeria nova,amazonis planitia,tharsis,arabia terra,vastitas borealis,tharsis,amazonis p.,t. cimmeria,Hollandia"
+```
+
+Against the heuristics, 200 seeds per size from 3,000,000, the 12 boards in turn, with the draft.
+"Mixed" is the training mix; "`all-3`'s" is Corporate Era, Prelude and Prelude 2:
+
+| Players (parity) | `all-3`, mixed | `mix-1`, mixed | `all-3`, `all-3`'s | `mix-1`, `all-3`'s |
+| --- | --- | --- | --- | --- |
+| 2 (50%) | 50.7% (+1.5 VP) | **58.3% (+9.0 VP)** | 65.7% (+9.6 VP) | **67.5% (+11.0 VP)** |
+| 3 (33%) | 28.6% (-9.6 VP) | **35.8% (-6.6 VP)** | 47.2% (-0.8 VP) | **51.5% (+0.2 VP)** |
+| 4 (25%) | 19.5% (-10.9 VP) | **27.8% (-8.0 VP)** | 34.4% (-4.0 VP) | **37.6% (-3.4 VP)** |
+| 5 (20%) | 13.5% (-12.1 VP) | **16.8% (-10.6 VP)** | 23.2% (-6.0 VP) | **27.8% (-5.5 VP)** |
+
+`mix-1` head to head against `all-3`, seeds from 3,200,000:
+
+| Players (parity) | Mixed | `all-3`'s |
+| --- | --- | --- |
+| 2 (50%) | 61.5% (+15.7 VP) | 55.2% (+3.9 VP) |
+| 3 (33%) | 45.7% (-2.4 VP) | 37.2% (-5.6 VP) |
+| 4 (25%) | 36.4% (-6.8 VP) | 27.6% (-7.1 VP) |
+| 5 (20%) | 28.0% (-8.9 VP) | 23.7% (-7.8 VP) |
+
+The extra expansions cost `all-3` 15 points of win rate at two players. `mix-1` wins more than
+`all-3` against the heuristics at every size on both tables, and beats it head to head above parity
+at every size on both. On `all-3`'s table its lead over parity is 1.7 to 2.9 standard errors,
+counting games as independent, which the two seatings of a seed are not.
+`all-3`'s own numbers repeat the table above within 0.5 points. `mix-1` (`runs/mix-1/iter-10`)
+replaced `all-3` as `models/current` and in the Docker image.
+
 ## PyTorch and ONNX
 
 The MLX code is the reference. A PyTorch model and trainer read and write the same model
@@ -349,11 +390,11 @@ twice, as the state and choice encoders share it.
 ## Play against it
 
 The game server can run a model itself, given a model directory that holds `model.onnx` (from
-`tmbot.export_onnx`; `models/all-3` has one). Port 8080 may be taken (for instance by a Docker
+`tmbot.export_onnx`; `models/mix-1` has one). Port 8080 may be taken (for instance by a Docker
 container), so this uses 8090 and serves the built client (`npm run build:client` once first):
 
 ```bash
-PORT=8090 TMBOT_MODEL=ml/models/all-3 npx tsx src/server/server.ts
+PORT=8090 TMBOT_MODEL=ml/models/mix-1 npx tsx src/server/server.ts
 ```
 
 It needs no Python: it encodes decisions in TypeScript and runs the model with `onnxruntime-web`,
@@ -417,9 +458,9 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
-`ml/Dockerfile` instead builds one image with the game server and `models/all-3` (its
-`model.onnx` and `cards.json`), the only model tracked in git. The game server runs the model
-itself, so the image has no Python:
+`ml/Dockerfile` instead builds one image with the game server and `models/mix-1` (its
+`model.onnx` and `cards.json`). `mix-1` and `all-3` are the only models tracked in git. The game
+server runs the model itself, so the image has no Python:
 
 ```bash
 docker build -f ml/Dockerfile -t tmbot .
@@ -445,5 +486,6 @@ ln -sfn exp-2 ml/models/current                                                 
 launchctl bootout gui/$(id -u)/local.tmbot.serve                                  # stop; delete the plist to remove
 ```
 
-The model is strongest where it was trained. `all-3` trained at two to five drafted players with
-Corporate Era, Prelude and Prelude 2, on all 12 boards.
+The model is strongest where it was trained. `mix-1` trained at two to five drafted players with
+Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos in about half the
+games each, on all 12 boards.
