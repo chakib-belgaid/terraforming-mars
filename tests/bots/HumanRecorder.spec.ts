@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {HumanRecorder} from '@/server/bots/HumanRecorder';
+import {Suggestion} from '@/server/bots/Model';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {Phase} from '@/common/Phase';
 import {sameResponse} from '@/server/harness/Replay';
@@ -17,6 +18,7 @@ type Line = {
   decision?: {color: string, choices: Array<{response?: InputResponse}>, observation?: {hand?: unknown}};
   choice?: number;
   reason?: string;
+  advice?: {suggested?: number, followed?: boolean, reason?: string};
   result?: {gameId: string, players: Array<unknown>, winners: Array<string>};
 };
 
@@ -57,6 +59,27 @@ describe('HumanRecorder', () => {
     expect(line.decision?.observation?.hand).is.an('array');
     const chosen = line.decision?.choices[line.choice ?? -1]?.response;
     expect(chosen !== undefined && sameResponse(chosen, response)).is.true;
+  });
+
+  it('notes what the bot suggested and why the person answered otherwise', async () => {
+    const spaces = game.board.getAvailableSpacesOnLand(player).slice(0, 3);
+    const input = new SelectSpace('Place', spaces);
+    player.setWaitingFor(input);
+    const suggestion: Suggestion = {
+      requestId: player.requestId ?? '',
+      response: {type: 'space', spaceId: spaces[0].id},
+      steps: [{prompt: 'Place', choices: spaces.map((space) => `space ${space.id}`), choice: 0}],
+    };
+    const response: InputResponse = {type: 'space', spaceId: spaces[2].id};
+
+    const recording = await recorder.capture(player, response, {suggestion, reason: 'next to my city'});
+    player.process(response);
+    recorder.commit(recording);
+    await recorder.close();
+
+    const [line] = readLines(file);
+    expect(line.choice).eq(2);
+    expect(line.advice).deep.eq({suggested: 0, followed: false, reason: 'next to my city'});
   });
 
   it('skips an answer no choices build, and says so', async () => {

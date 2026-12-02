@@ -6,10 +6,10 @@ import {PlayerInput} from '@/server/PlayerInput';
 import {GameId} from '@/common/Types';
 import {Phase} from '@/common/Phase';
 import {InputResponse} from '@/common/inputs/InputResponse';
-import {titleText} from '@/server/harness/Choices';
+import {Choice, titleText} from '@/server/harness/Choices';
 import {GameResult, playerResult, resetTableauCardState, winners} from '@/server/harness/GameRunner';
-import {replay} from '@/server/harness/Replay';
-import {botDecision} from './Model';
+import {replay, sameResponse} from '@/server/harness/Replay';
+import {Suggestion, botDecision} from './Model';
 
 /** The result line of a recorded game: the fields of a harness result that a live game has. */
 export type RecordedResult = Pick<GameResult, 'gameId' | 'finished' | 'generation' | 'players' | 'winners'>;
@@ -24,6 +24,30 @@ export type Recording = {
   /** True when the answer matched no sequence of choices. */
   skipped: boolean;
 };
+
+/** What a person was advised before answering, and why they answered as they did. */
+export type Advice = {
+  /** The bot's suggestion for the input answered, when the person was shown one. */
+  suggestion?: Suggestion;
+  /** The person's own explanation of their answer. */
+  reason?: string;
+};
+
+/* The advice behind one recorded line. */
+type AdviceRecord = {
+  /** Index of the choice the bot picked in the same decision, when its suggestion asked it. */
+  suggested?: number;
+  /** True when the person sent the answer the bot suggested. */
+  followed?: boolean;
+  reason?: string;
+};
+
+/* The index the bot picked when its suggestion asked `prompt` with the same `choices`. */
+function suggestedChoice(suggestion: Suggestion | undefined, prompt: string, choices: ReadonlyArray<Choice>): number | undefined {
+  const step = suggestion?.steps.find((step) => step.prompt === prompt &&
+    step.choices.length === choices.length && step.choices.every((label, i) => label === choices[i].label));
+  return step?.choice;
+}
 
 /* Running totals for one game, logged when it ends. */
 type Tally = {answers: number, decisions: number, skipped: number};
@@ -62,10 +86,11 @@ export class HumanRecorder {
   /**
    * Captures the decisions behind `response`, `player`'s answer to the input they are waiting for.
    *
-   * Call before the game processes the answer, then `commit` once it accepts it. Undefined when
+   * Call before the game processes the answer, then `commit` once it accepts it. With `advice`, each
+   * line also says what the bot suggested and why the person answered as they did. Undefined when
    * there is nothing to record: recording is off, or the input is an optional one bots never answer.
    */
-  public async capture(player: IPlayer, response: InputResponse): Promise<Recording | undefined> {
+  public async capture(player: IPlayer, response: InputResponse, advice?: Advice): Promise<Recording | undefined> {
     const input = player.getWaitingFor();
     if (!this.enabled || input === undefined || input.optional) {
       return undefined;
@@ -78,21 +103,29 @@ export class HumanRecorder {
       if (player.getWaitingFor() !== input) {
         return undefined;
       }
+      const followed = advice?.suggestion === undefined ? undefined : sameResponse(advice.suggestion.response, response);
+      const noted = (record: AdviceRecord) => advice?.suggestion === undefined && advice?.reason === undefined ?
+        undefined :
+        {...record, followed, reason: advice.reason};
       if (replayed === undefined) {
-        return this.skip(player, input, response, 'unmatched');
+        return this.skip(player, input, response, 'unmatched', noted({}));
       }
-      const lines = replayed.map(({prompt, choices, choice}) =>
-        JSON.stringify({type: 'decision', decision: botDecision(game, player, this.step++, prompt, choices), choice}));
+      const lines = replayed.map(({prompt, choices, choice}) => JSON.stringify({
+        type: 'decision',
+        decision: botDecision(game, player, this.step++, prompt, choices),
+        choice,
+        advice: noted({suggested: suggestedChoice(advice?.suggestion, prompt, choices)}),
+      }));
       return {game, lines, decisions: lines.length, skipped: false};
     } catch (err) {
       console.warn(`tmbot: cannot record a ${input.type} answer in ${game.id}: ${errorText(err)}`);
-      return this.skip(player, input, response, `error: ${errorText(err)}`);
+      return this.skip(player, input, response, `error: ${errorText(err)}`, undefined);
     } finally {
       resetTableauCardState(player);
     }
   }
 
-  private skip(player: IPlayer, input: PlayerInput, response: InputResponse, reason: string): Recording {
+  private skip(player: IPlayer, input: PlayerInput, response: InputResponse, reason: string, advice: AdviceRecord | undefined): Recording {
     const game = player.game;
     const line = JSON.stringify({
       type: 'skip',
@@ -104,6 +137,7 @@ export class HumanRecorder {
       prompt: titleText(input.title),
       reason,
       response,
+      advice,
     });
     return {game, lines: [line], decisions: 0, skipped: true};
   }

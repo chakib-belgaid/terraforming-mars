@@ -11,7 +11,7 @@ import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
 import {DecisionContext} from '@/server/harness/Policy';
 import {HumanRecorder} from './HumanRecorder';
-import {BotDecision, IModel, botDecision, modelFromEnvironment} from './Model';
+import {BotDecision, IModel, Suggestion, SuggestionStep, botDecision, modelFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
 const MAX_MOVES_PER_WAKE = 2000;
@@ -36,12 +36,15 @@ function requiredInput(player: IPlayer): PlayerInput | undefined {
  * bot seat never blocks the game. Routes call `wake` with the live game after anything that may
  * hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
  * (default db/tmbot-seats.json), so they survive restarts.
+ *
+ * With `TMBOT_ADVICE=1`, the bot also suggests answers to people's inputs (see `suggest`).
  */
 export class BotDriver {
   public static readonly INSTANCE = new BotDriver(
     modelFromEnvironment(),
     Number(process.env.TMBOT_DELAY_MS ?? 0),
-    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'));
+    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'),
+    process.env.TMBOT_ADVICE === '1');
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
@@ -50,11 +53,14 @@ export class BotDriver {
   private lastModelError = 0;
   /** Player ids of seats handed to the bot. */
   private readonly seats: Set<PlayerId>;
+  /** The last suggestion made to each player. */
+  private readonly suggestions = new Map<PlayerId, Suggestion>();
 
   constructor(
     private readonly model: IModel | undefined,
     private readonly delayMs: number = 0,
     private readonly seatsFile: string | undefined = undefined,
+    private readonly adviceOn: boolean = false,
   ) {
     this.seats = new Set(this.readSeats());
   }
@@ -100,6 +106,49 @@ export class BotDriver {
   /** True when bot seats are played. */
   public get enabled(): boolean {
     return this.model !== undefined;
+  }
+
+  /** True when the bot suggests answers to people's inputs. */
+  public get advises(): boolean {
+    return this.enabled && this.adviceOn;
+  }
+
+  /**
+   * Suggests an answer to the input `player` is waiting for, as the bot would answer it.
+   *
+   * Leaves the game as it is. Undefined when advice is off, the player has nothing to answer or the
+   * input is optional, or the player's request changed while the bot was thinking.
+   */
+  public async suggest(player: IPlayer): Promise<Suggestion | undefined> {
+    const input = player.getWaitingFor();
+    const requestId = player.requestId;
+    if (!this.advises || input === undefined || input.optional || requestId === undefined) {
+      return undefined;
+    }
+    const known = this.suggestionFor(player);
+    if (known !== undefined) {
+      return known;
+    }
+    const steps: Array<SuggestionStep> = [];
+    resetTableauCardState(player);
+    const response = await decide(input, player, async (prompt, choices, part) => {
+      const choice = await this.ask(player.game, player, prompt, choices, part);
+      steps.push({prompt, choices: choices.map((c) => c.label), choice});
+      return choice;
+    });
+    resetTableauCardState(player);
+    if (player.requestId !== requestId) {
+      return undefined;
+    }
+    const suggestion: Suggestion = {requestId, response, steps};
+    this.suggestions.set(player.id, suggestion);
+    return suggestion;
+  }
+
+  /** The suggestion made for the request `player` is answering now, if any. */
+  public suggestionFor(player: IPlayer): Suggestion | undefined {
+    const suggestion = this.suggestions.get(player.id);
+    return suggestion?.requestId === player.requestId ? suggestion : undefined;
   }
 
   /** True when `player`'s seat belongs to the bot. */

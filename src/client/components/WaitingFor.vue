@@ -12,6 +12,12 @@
       </template>
     </template>
     <div v-if="waitingfor !== undefined" class="wf-root">
+      <BotAdvice v-if="!waitingfor.optional && requestId !== undefined"
+        :key="requestId"
+        :playerId="playerView.id"
+        :requestId="requestId"
+        v-model:reason="reason"
+        @play="onsave" />
       <PlayerInputFactory :players="playerView.players"
         :playerView="playerView"
         :playerinput="waitingfor"
@@ -45,6 +51,7 @@ import {INVALID_REQUEST_ID, AppErrorResponse} from '@/common/app/AppErrorId';
 import {Color} from '@/common/Color';
 import {gameDocumentTitle} from '../utils/documentTitle';
 import {setFaviconStatus, setFaviconTurnFrame} from '@/client/utils/favicon';
+import BotAdvice from '@/client/components/BotAdvice.vue';
 
 let ui_update_timeout_id: number | undefined;
 let otherPlayersTimer: number | undefined;
@@ -70,12 +77,17 @@ type DataModel = {
   playersWaitingFor: Array<Color>,
   /** Changes with every new player view, so the input starts fresh. */
   inputKey: number,
+  /** The player's explanation of their next answer, typed in the bot advice panel. */
+  reason: string,
 }
 
 const CANNOT_CONTACT_SERVER = 'Unable to reach the server. It may be restarting or down for maintenance.';
 
 export default defineComponent({
   name: 'WaitingFor',
+  components: {
+    BotAdvice,
+  },
   props: {
     playerView: {
       type: Object as () => ViewModel,
@@ -94,6 +106,7 @@ export default defineComponent({
     return {
       playersWaitingFor: [],
       inputKey: 0,
+      reason: '',
     };
   },
   watch: {
@@ -101,6 +114,9 @@ export default defineComponent({
       this.inputKey++;
       this.stop();
       this.start();
+    },
+    requestId() {
+      this.reason = '';
     },
   },
   methods: {
@@ -155,7 +171,7 @@ export default defineComponent({
         {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({requestId: this.requestId, ...out}),
+          body: JSON.stringify({requestId: this.requestId, reason: this.reason.trim() || undefined, ...out}),
         });
     },
     reset() {

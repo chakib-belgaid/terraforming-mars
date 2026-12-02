@@ -523,3 +523,19 @@ In a two-player test against `mix-1` through the web client (draft, Corporate Er
 Prelude 2), 50 decisions over three generations, including initial cards, the draft, card plays
 paid with steel and titanium, an ocean, card actions and patents sold one at a time, all
 matched a choice: no skips. Games with the undo option record a move even when it is undone.
+
+### Play with the bot's advice
+
+With `TMBOT_ADVICE=1` as well (and a model), each input a person answers shows the bot's
+suggested answer above it, with a "Play it" button and a "Why?" box. A suggested tile is
+highlighted on the board. The person either plays the suggestion or answers as usual; whatever
+they type in the box goes with their answer. Each recorded decision then also holds `advice`:
+`suggested`, the index the bot picked in that same decision (absent when its answer never asked
+it), `followed`, true when the person sent the suggested answer, and `reason`, the text typed.
+`tmbot.dataset` ignores these fields; they are there to study where and why the person disagrees.
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db -e TMBOT_ADVICE=1 tmbot
+jq -c 'select(.advice.followed == false) | {prompt: .decision.prompt, choice: .decision.choices[.choice].label, bot: .decision.choices[.advice.suggested].label, reason: .advice.reason}' \
+  data/human/human-decisions.jsonl
+```

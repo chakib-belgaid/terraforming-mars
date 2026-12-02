@@ -97,6 +97,7 @@ export class PlayerInput extends Handler {
       }
       const entity = JSON.parse(body) as InputResponse;
       validateRequestId(player, entity);
+      const reason = takeReason(entity);
 
       // Placed here because it fits in a temporally cohesive sense.
       this.resetTableauCardState(player);
@@ -104,8 +105,9 @@ export class PlayerInput extends Handler {
       if (this.isWaitingForUndo(player, entity)) {
         await this.performUndo(req, res, ctx, player);
       } else {
+        const advice = {suggestion: BotDriver.INSTANCE.suggestionFor(player), reason};
         const recording = this.recorder.enabled && !BotDriver.INSTANCE.isBot(player) ?
-          await this.recorder.capture(player, entity) :
+          await this.recorder.capture(player, entity, advice) :
           undefined;
         player.process(entity);
         this.recorder.commit(recording);
@@ -165,3 +167,13 @@ function validateRequestId(player: IPlayer, entity: InputResponse) {
   delete sidechannel.requestId;
 }
 
+/** The longest explanation of an answer that is kept. */
+const MAX_REASON_LENGTH = 2000;
+
+// Takes the player's explanation of their answer, which the bot advice panel sends beside it.
+function takeReason(entity: InputResponse): string | undefined {
+  const sidechannel = entity as unknown as {reason?: unknown};
+  const reason = sidechannel.reason;
+  delete sidechannel.reason;
+  return typeof reason === 'string' && reason.trim() !== '' ? reason.trim().slice(0, MAX_REASON_LENGTH) : undefined;
+}

@@ -173,7 +173,7 @@ describe('PlayerInput', () => {
     expect(player.getWaitingFor()).eq(waitingFor);
   });
 
-  it('records the answer as training data when recording is on', async () => {
+  it('records the answer, and the reason sent beside it, when recording is on', async () => {
     const player = TestPlayer.BLUE.newPlayer({beginner: true});
     scaffolding.url = `/player/input?id=${player.id}`;
     const game = Game.newInstance('gameid', [player], player, 'spectatorid');
@@ -184,7 +184,7 @@ describe('PlayerInput', () => {
 
     const post = scaffolding.post(new PlayerInput(0, recorder), res);
     const emit = Promise.resolve().then(() => {
-      scaffolding.req.emitString(JSON.stringify({requestId: player.requestId, ...powerPlant}));
+      scaffolding.req.emitString(JSON.stringify({requestId: player.requestId, reason: ' energy for later ', ...powerPlant}));
       scaffolding.req.emitter.emit('end');
     });
     await Promise.all(([emit, post]));
@@ -194,8 +194,9 @@ describe('PlayerInput', () => {
     expect(player.production.energy).eq(1);
     const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     expect(lines).has.length(1);
-    const {decision, choice} = lines[0];
+    const {decision, choice, advice} = lines[0];
     expect(decision.choices[choice].label).eq('Standard projects > Power Plant:SP [megacredits:11]');
+    expect(advice).deep.eq({reason: 'energy for later'});
   });
 
   describe('response interval', () => {

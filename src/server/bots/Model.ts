@@ -3,6 +3,7 @@ import * as path from 'path';
 import type * as Ort from 'onnxruntime-web';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {InputResponse} from '@/common/inputs/InputResponse';
 import {Choice} from '@/server/harness/Choices';
 import {describeSpaces, observe} from '@/server/harness/Observation';
 import {Decision} from '@/server/harness/Policy';
@@ -13,6 +14,24 @@ const SERVICE_TIMEOUT_MS = 10_000;
 
 /** A decision as the bot's models see it: the harness decision, with its observation and space facts typed. */
 export type BotDecision = Decision & EncodableDecision;
+
+/** One decision the bot made while answering an input. */
+export type SuggestionStep = {
+  prompt: string;
+  /** Labels of the choices offered. */
+  choices: ReadonlyArray<string>;
+  /** Index of the choice the bot picked. */
+  choice: number;
+};
+
+/** The bot's answer to the input a person is waiting for, offered as advice. */
+export type Suggestion = {
+  /** The player's request this answers. Stale once the player's request id changes. */
+  requestId: string;
+  response: InputResponse;
+  /** Each decision the bot made on the way to `response`, in order. */
+  steps: ReadonlyArray<SuggestionStep>;
+};
 
 /** Builds the decision `player` faces when picking one of `choices` for `prompt`, as `player` sees `game` now. */
 export function botDecision(game: IGame, player: IPlayer, step: number, prompt: string, choices: ReadonlyArray<Choice>): BotDecision {

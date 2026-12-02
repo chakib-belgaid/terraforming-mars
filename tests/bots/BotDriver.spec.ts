@@ -137,6 +137,30 @@ describe('BotDriver', () => {
     expect(human.needsToDraft).is.true;
   });
 
+  it('suggests an answer to a person without changing the game', async () => {
+    const [, human] = newGame();
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0, undefined, true);
+    const input = human.getWaitingFor();
+
+    const suggestion = await driver.suggest(human);
+
+    expect(human.getWaitingFor()).eq(input);
+    expect(suggestion?.requestId).eq(human.requestId);
+    expect(suggestion?.steps[0].prompt).eq('Select corporation');
+    expect(driver.suggestionFor(human)).eq(suggestion);
+    human.process(suggestion!.response);
+    expect(human.pickedCorporationCard?.name).eq(human.dealtCorporationCards[0].name);
+    expect(driver.suggestionFor(human)).is.undefined;
+  });
+
+  it('suggests nothing while advice is off', async () => {
+    const [, human] = newGame();
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
+
+    expect(driver.advises).is.false;
+    expect(await driver.suggest(human)).is.undefined;
+  });
+
   it('ignores answers outside the choices', async () => {
     const [game, , bot] = newGame();
 
