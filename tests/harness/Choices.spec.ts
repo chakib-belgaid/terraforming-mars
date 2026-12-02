@@ -12,6 +12,12 @@ import {GainResources} from '@/server/inputs/GainResources';
 import {AndOptions} from '@/server/inputs/AndOptions';
 import {PlayerInput} from '@/server/PlayerInput';
 import {StormCraftIncorporated} from '@/server/cards/colonies/StormCraftIncorporated';
+import {SelectProjectCardToPlay} from '@/server/inputs/SelectProjectCardToPlay';
+import {Psychrophiles} from '@/server/cards/prelude/Psychrophiles';
+import {Decomposers} from '@/server/cards/base/Decomposers';
+import {SoilEnrichment} from '@/server/cards/promo/SoilEnrichment';
+import {Dirigibles} from '@/server/cards/venusNext/Dirigibles';
+import {StratosphericBirds} from '@/server/cards/venusNext/StratosphericBirds';
 import {testGame} from '../TestGame';
 import {TestPlayer} from '../TestPlayer';
 
@@ -110,6 +116,55 @@ describe('Choices', () => {
     for (const choice of choices) {
       expect(() => fresh().process(choice.response as InputResponse, player), choice.label).to.not.throw();
     }
+  });
+
+  it('leaves Soil Enrichment the microbe it removes', () => {
+    const psychrophiles = new Psychrophiles();
+    player.playedCards.push(psychrophiles);
+    psychrophiles.resourceCount = 3;
+    player.megaCredits = 2;
+    const soilEnrichment = new SoilEnrichment();
+    player.cardsInHand.push(soilEnrichment);
+    const input = new SelectProjectCardToPlay(player, [soilEnrichment]);
+
+    const choices = expand(input, player);
+
+    expect(choices.map((choice) => choice.label)).deep.eq(['Soil Enrichment [megacredits:2 microbes:2]']);
+    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
+  });
+
+  it('spends every Psychrophiles microbe on Soil Enrichment when another card has one', () => {
+    const psychrophiles = new Psychrophiles();
+    const decomposers = new Decomposers();
+    player.playedCards.push(psychrophiles, decomposers);
+    psychrophiles.resourceCount = 3;
+    decomposers.resourceCount = 1;
+    player.megaCredits = 2;
+    const soilEnrichment = new SoilEnrichment();
+    player.cardsInHand.push(soilEnrichment);
+    const input = new SelectProjectCardToPlay(player, [soilEnrichment]);
+
+    const choices = expand(input, player);
+
+    expect(choices.map((choice) => choice.label)).deep.eq([
+      'Soil Enrichment [microbes:3]', 'Soil Enrichment [megacredits:2 microbes:2]',
+    ]);
+    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
+  });
+
+  it('leaves Stratospheric Birds the floater it removes', () => {
+    const dirigibles = new Dirigibles();
+    player.playedCards.push(dirigibles);
+    dirigibles.resourceCount = 3;
+    player.megaCredits = 6;
+    const birds = new StratosphericBirds();
+    player.cardsInHand.push(birds);
+    const input = new SelectProjectCardToPlay(player, [birds]);
+
+    const choices = expand(input, player);
+
+    expect(choices.map((choice) => choice.label)).deep.eq(['Stratospheric Birds [megacredits:6 floaters:2]']);
+    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
   });
 
   it('asks the parts of a large AndOptions in turn', async () => {

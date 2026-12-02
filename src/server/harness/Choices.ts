@@ -554,7 +554,7 @@ function expandCardToPlay(input: SelectCardToPlay<IProjectCard | IStandardProjec
         reserveUnits = {...reserveUnits, megacredits: reserveUnits.megacredits + redsCost};
       }
     }
-    for (const payment of buildPayments(player, cost, options, reserveUnits)) {
+    for (const payment of buildPayments(player, cost, options, reserveUnits, card.name)) {
       result.push({
         label: `${card.name} [${formatPayment(payment)}]`,
         response: {type: 'projectCard', card: card.name, payment},

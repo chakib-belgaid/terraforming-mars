@@ -1,13 +1,25 @@
 import {IPlayer} from '@/server/IPlayer';
+import {CardName} from '@/common/cards/CardName';
+import {CardResource} from '@/common/CardResource';
 import {Payment, PaymentOptions} from '@/common/inputs/Payment';
-import {SPENDABLE_CARD_RESOURCES, SpendableResource} from '@/common/inputs/Spendable';
+import {SPENDABLE_CARD_RESOURCES, SpendableCardResource, SpendableResource} from '@/common/inputs/Spendable';
 import {Units} from '@/common/Units';
 
 /** Ways a payment can be assembled from a player's resources. */
 export type PaymentStrategy = 'resourcesFirst' | 'megacreditsFirst';
 
-/* The most of each resource `player` may spend, after setting aside `reserveUnits`. */
-function available(player: IPlayer, reserveUnits: Units): Payment {
+/* Cards that take one microbe or floater from any card once paid for, with the resource they take. */
+const TAKES_ONE: ReadonlyMap<CardName, [SpendableCardResource, CardResource]> = new Map([
+  [CardName.SOIL_ENRICHMENT, ['microbes', CardResource.MICROBE]],
+  [CardName.STRATOSPHERIC_BIRDS, ['floaters', CardResource.FLOATER]],
+]);
+
+/*
+ * The most of each resource `player` may spend on `card`, after setting aside `reserveUnits`.
+ *
+ * Soil Enrichment and Stratospheric Birds cannot be paid with the last microbe or floater they take.
+ */
+function available(player: IPlayer, reserveUnits: Units, card: CardName | undefined): Payment {
   const payment: Payment = {
     ...Payment.EMPTY,
     megacredits: player.megaCredits - reserveUnits.megacredits,
@@ -18,6 +30,10 @@ function available(player: IPlayer, reserveUnits: Units): Payment {
   };
   for (const resource of SPENDABLE_CARD_RESOURCES) {
     payment[resource] = player.getSpendable(resource);
+  }
+  const takes = card === undefined ? undefined : TAKES_ONE.get(card);
+  if (takes !== undefined && player.getCardsWithResources(takes[1]).length === 1) {
+    payment[takes[0]] = Math.max(payment[takes[0]] - 1, 0);
   }
   return payment;
 }
@@ -56,14 +72,16 @@ function topUp(payment: Payment, have: Payment, ordered: ReadonlyArray<[Spendabl
  * Builds a payment of at least `cost` M€ that the engine will accept, or undefined when `player` cannot afford it.
  *
  * `resourcesFirst` spends steel, titanium and the like before M€; `megacreditsFirst` keeps them for later.
+ * `card` is the card being paid for, if any.
  */
 export function buildPayment(
   player: IPlayer,
   cost: number,
   options: Partial<PaymentOptions>,
   reserveUnits: Units = Units.EMPTY,
-  strategy: PaymentStrategy = 'resourcesFirst'): Payment | undefined {
-  const have = available(player, reserveUnits);
+  strategy: PaymentStrategy = 'resourcesFirst',
+  card?: CardName): Payment | undefined {
+  const have = available(player, reserveUnits, card);
   const payment = {...Payment.EMPTY};
   const ordered = rates(player, options, have);
   let remaining = Math.max(cost, 0);
@@ -91,16 +109,17 @@ export function buildPayment(
   return payment;
 }
 
-/** Builds each distinct affordable payment for `cost`, one per strategy. */
+/** Builds each distinct affordable payment for `cost`, one per strategy. `card` is the card being paid for, if any. */
 export function buildPayments(
   player: IPlayer,
   cost: number,
   options: Partial<PaymentOptions>,
-  reserveUnits: Units = Units.EMPTY): Array<Payment> {
+  reserveUnits: Units = Units.EMPTY,
+  card?: CardName): Array<Payment> {
   const result: Array<Payment> = [];
   const seen = new Set<string>();
   for (const strategy of ['resourcesFirst', 'megacreditsFirst'] as const) {
-    const payment = buildPayment(player, cost, options, reserveUnits, strategy);
+    const payment = buildPayment(player, cost, options, reserveUnits, strategy, card);
     if (payment === undefined) {
       continue;
     }
