@@ -12,6 +12,7 @@ import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
 import {GameOptions} from '@/server/game/GameOptions';
+import {Consent} from '@/server/bots/Consent';
 
 function newGame(options: Partial<GameOptions> = {}): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
@@ -160,6 +161,20 @@ describe('BotDriver', () => {
 
     expect(driver.advises(game)).is.false;
     expect(await driver.suggest(human)).is.undefined;
+  });
+
+  it('works out, unseen, what it would answer for a person who shares', async () => {
+    const [game, human] = newGame();
+    const consent = new Consent(false);
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0, undefined, consent);
+    await driver.shadow(game);
+    expect(driver.suggestionFor(human), 'not sharing').is.undefined;
+
+    consent.update(human, 'c0123456789abcdef0123', true);
+    await driver.shadow(game);
+
+    expect(driver.suggestionFor(human)?.requestId).eq(human.requestId);
+    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
   });
 
   it('ignores answers outside the choices', async () => {

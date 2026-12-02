@@ -49,6 +49,7 @@
     </template>
 
     <DynamicTitle v-if="playerView.pickedCorporationCard.length === 0" title="Select initial cards:" :color="thisPlayer.color" />
+    <ShareNotice v-if="game.phase !== 'end'" :playerId="playerView.id" />
     <WaitingFor v-if="game.phase !== 'end'" :playerView="playerView" :waitingfor="playerView.waitingFor" :requestId="playerView.requestId" />
 
     <DynamicTitle title="Game details" :color="thisPlayer.color" />
@@ -108,6 +109,7 @@ import DynamicTitle from '@/client/components/common/DynamicTitle.vue';
 import Milestones from '@/client/components/Milestones.vue';
 import Awards from '@/client/components/Awards.vue';
 import WaitingFor from '@/client/components/WaitingFor.vue';
+import ShareNotice from '@/client/components/ShareNotice.vue';
 import Turmoil from '@/client/components/turmoil/Turmoil.vue';
 import MoonBoard from '@/client/components/moon/MoonBoard.vue';
 import PlanetaryTracks from '@/client/components/pathfinders/PlanetaryTracks.vue';
@@ -147,6 +149,7 @@ export default defineComponent({
     DeltaProjectBoard,
     DynamicTitle,
     WaitingFor,
+    ShareNotice,
     Milestones,
     Awards,
     Turmoil,

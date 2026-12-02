@@ -15,6 +15,7 @@ import {statusCode} from '@/common/http/statusCode';
 import {FakeClock} from '../common/FakeClock';
 import {INVALID_REQUEST_ID, RESPONDING_TOO_QUICKLY} from '@/common/app/AppErrorId';
 import {HumanRecorder} from '@/server/bots/HumanRecorder';
+import {Consent} from '@/server/bots/Consent';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -173,13 +174,15 @@ describe('PlayerInput', () => {
     expect(player.getWaitingFor()).eq(waitingFor);
   });
 
-  it('records the answer, and the reason sent beside it, when recording is on', async () => {
+  it('records the answer, and the reason sent beside it, of a player who shares', async () => {
     const player = TestPlayer.BLUE.newPlayer({beginner: true});
     scaffolding.url = `/player/input?id=${player.id}`;
     const game = Game.newInstance('gameid', [player], player, 'spectatorid');
     await scaffolding.ctx.gameLoader.add(game);
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-route-')), 'decisions.jsonl');
-    const recorder = new HumanRecorder(file, true);
+    const consent = new Consent(false);
+    consent.update(player, 'c0123456789abcdef0123', true);
+    const recorder = new HumanRecorder(file, consent);
     const powerPlant: OrOptionsResponse = {type: 'or', index: 1, response: {type: 'projectCard', card: CardName.POWER_PLANT_STANDARD_PROJECT, payment: Payment.of({megacredits: 11})}};
 
     const post = scaffolding.post(new PlayerInput(0, recorder), res);

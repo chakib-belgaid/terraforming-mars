@@ -10,6 +10,7 @@ import {Choice, titleText} from '@/server/harness/Choices';
 import {GameResult, playerResult, resetTableauCardState, winners} from '@/server/harness/GameRunner';
 import {replay, sameResponse} from '@/server/harness/Replay';
 import {Suggestion, botDecision} from './Model';
+import {Consent} from './Consent';
 
 /** The result line of a recorded game: the fields of a harness result that a live game has. */
 export type RecordedResult = Pick<GameResult, 'gameId' | 'finished' | 'generation' | 'players' | 'winners'>;
@@ -64,14 +65,14 @@ function errorText(err: unknown): string {
  * Answers that no sequence of choices builds are written as `skip` lines instead, so gaps in
  * choice enumeration can be counted. A `result` line follows the last move of each game.
  *
- * Train AI games are always recorded. With `TMBOT_RECORD` naming a file, every game is, to that
- * file; otherwise lines go to db/human-decisions.jsonl. Recording never changes the game: its
- * errors are logged, not thrown.
+ * Only players who share are recorded (see `Consent`), and each line carries their contributor
+ * id. Lines are appended to `TMBOT_RECORD`, or db/human-decisions.jsonl when it is unset.
+ * Recording never changes the game: its errors are logged, not thrown.
  */
 export class HumanRecorder {
   public static readonly INSTANCE = new HumanRecorder(
     process.env.TMBOT_RECORD || path.join('db', 'human-decisions.jsonl'),
-    (process.env.TMBOT_RECORD ?? '') !== '');
+    Consent.INSTANCE);
 
   private stream: fs.WriteStream | undefined;
   private step = 0;
@@ -81,13 +82,13 @@ export class HumanRecorder {
 
   /**
    * @param file the file JSON lines are appended to
-   * @param everyGame true to record every game, not only Train AI games
+   * @param consent who shares, and under which contributor id
    */
-  constructor(private readonly file: string, private readonly everyGame: boolean) {}
+  constructor(private readonly file: string, private readonly consent: Consent) {}
 
-  /** True when the decisions people make in `game` are recorded. */
-  public records(game: IGame): boolean {
-    return this.everyGame || game.gameOptions.trainAi === true;
+  /** True when `player`'s decisions are recorded: they share, and their browser gave its contributor id. */
+  public records(player: IPlayer): boolean {
+    return this.consent.shares(player) && this.consent.contributor(player) !== undefined;
   }
 
   /**
@@ -95,14 +96,15 @@ export class HumanRecorder {
    *
    * Call before the game processes the answer, then `commit` once it accepts it. With `advice`, each
    * line also says what the bot suggested and why the person answered as they did. Undefined when
-   * there is nothing to record: the game is not recorded, or the input is an optional one bots never answer.
+   * there is nothing to record: the player does not share, or the input is an optional one bots never answer.
    */
   public async capture(player: IPlayer, response: InputResponse, advice?: Advice): Promise<Recording | undefined> {
     const input = player.getWaitingFor();
-    if (!this.records(player.game) || input === undefined || input.optional) {
+    if (!this.records(player) || input === undefined || input.optional) {
       return undefined;
     }
     const game = player.game;
+    const contributor = this.consent.contributor(player);
     try {
       // Bots decide from the same state: see `BotDriver`.
       resetTableauCardState(player);
@@ -115,24 +117,27 @@ export class HumanRecorder {
         undefined :
         {...record, followed, reason: advice.reason};
       if (replayed === undefined) {
-        return this.skip(player, input, response, 'unmatched', noted({}));
+        return this.skip(player, input, response, 'unmatched', noted({}), contributor);
       }
       const lines = replayed.map(({prompt, choices, choice}) => JSON.stringify({
         type: 'decision',
         decision: botDecision(game, player, this.step++, prompt, choices),
         choice,
         advice: noted({suggested: suggestedChoice(advice?.suggestion, prompt, choices)}),
+        contributor,
       }));
       return {game, lines, decisions: lines.length, skipped: false};
     } catch (err) {
       console.warn(`tmbot: cannot record a ${input.type} answer in ${game.id}: ${errorText(err)}`);
-      return this.skip(player, input, response, `error: ${errorText(err)}`, undefined);
+      return this.skip(player, input, response, `error: ${errorText(err)}`, undefined, contributor);
     } finally {
       resetTableauCardState(player);
     }
   }
 
-  private skip(player: IPlayer, input: PlayerInput, response: InputResponse, reason: string, advice: AdviceRecord | undefined): Recording {
+  private skip(
+    player: IPlayer, input: PlayerInput, response: InputResponse, reason: string,
+    advice: AdviceRecord | undefined, contributor: string | undefined): Recording {
     const game = player.game;
     const line = JSON.stringify({
       type: 'skip',
@@ -145,6 +150,7 @@ export class HumanRecorder {
       reason,
       response,
       advice,
+      contributor,
     });
     return {game, lines: [line], decisions: 0, skipped: true};
   }
@@ -168,9 +174,9 @@ export class HumanRecorder {
     this.maybeRecordResult(recording.game);
   }
 
-  /** Writes `game`'s result if it has ended and its result is not written yet. */
+  /** Writes `game`'s result if it has ended, someone in it shares, and its result is not written yet. */
   public maybeRecordResult(game: IGame): void {
-    if (!this.records(game) || game.phase !== Phase.END || this.ended.has(game.id)) {
+    if (game.phase !== Phase.END || this.ended.has(game.id) || !game.players.some((player) => this.records(player))) {
       return;
     }
     this.ended.add(game.id);

@@ -17,6 +17,7 @@ export const paths = {
   API_WAITING_FOR: 'api/waitingfor',
   API_TMBOT: 'api/tmbot',
   API_TMBOT_ADVICE: 'api/tmbot/advice',
+  API_TMBOT_CONSENT: 'api/tmbot/consent',
   AUTH_DISCORD_CALLBACK: 'auth/discord/callback',
   AUTOPASS: 'autopass',
   CARDS: 'cards',

@@ -493,11 +493,10 @@ games each, on all 12 boards.
 ## Record people's games
 
 To learn from a strong player rather than from self-play, the game server can record the
-decisions people make, in the same JSON lines as the harness's `--log`. Train AI games (below)
-are always recorded, to `db/human-decisions.jsonl`. With `TMBOT_RECORD` naming a file, every game
-is recorded, to that file. The image from `ml/Dockerfile` sets it to
-`/usr/src/app/db/human-decisions.jsonl` on the `tmbot-db` volume (`-e TMBOT_RECORD=` limits
-recording to Train AI games).
+decisions people make, in the same JSON lines as the harness's `--log`. Only players who share
+are recorded, each under their own contributor id; see "Sharing" below. Lines go to
+`TMBOT_RECORD`, or `db/human-decisions.jsonl` when it is unset. The image from `ml/Dockerfile`
+sets it to `/usr/src/app/db/human-decisions.jsonl` on the `tmbot-db` volume.
 
 Each answer a person sends becomes the decisions a bot seat would have been asked for the same
 input (`src/server/harness/Replay.ts`): the same prompt, choices and observation, with the index
@@ -542,3 +541,38 @@ it), `followed`, true when the person sent the suggested answer, and `reason`, t
 jq -c 'select(.advice.followed == false) | {prompt: .decision.prompt, choice: .decision.choices[.choice].label, bot: .decision.choices[.advice.suggested].label, reason: .advice.reason}' \
   data/human/human-decisions.jsonl
 ```
+
+### Sharing
+
+Each player decides for themselves. On a server with a model, the player page shows a notice:
+what is recorded (the game as they see it, the move they chose, the move the bot would have
+picked), that the host may publish it, and that stopping later keeps their rows out of every
+later release but cannot change models already trained on them or copies others downloaded. The
+choice is remembered by the browser for every game on that server, and can be changed at any
+time from the same place.
+
+- **Default.** The host sets what applies before a player chooses: `TMBOT_SHARE=on` shares,
+  anything else does not. Train AI games share by default. Under GDPR a default of sharing is not
+  consent (consent needs a clear act), so a host who turns it on relies on another legal basis;
+  off is the safe default. This is not legal advice.
+- **Contributor id.** The browser makes a random id (`c` and 24 hex digits) only once the player
+  shares, or the default is to share, keeps it in `localStorage` (so one id per server), and
+  shows it so the player can save it. Choices and ids are kept in `TMBOT_CONSENT_FILE`
+  (default `db/tmbot-consent.json`).
+- **Stopping.** A player who stops sharing withdraws their id for good: it stays in the consent
+  file's `withdrawn` list and its rows are never exported. Sharing again starts a new id.
+- **Shadowing.** For a player who shares, the bot works out in the background, unseen, what it
+  would have answered, so each recorded decision carries `advice.suggested` and
+  `advice.followed` without the Train AI panel.
+
+To export what may be published:
+
+```bash
+npx tsx src/server/bots/exportRecords.ts --out export.jsonl
+```
+
+It keeps the rows of contributors who share and have not withdrawn, and the results of their
+games; replaces game ids with random ids; and sets each row's `contributor` to
+`PREFIX-SUFFIX`: the player's contributor id and a random id for their seat in that game. All of
+one contributor's rows match `PREFIX-*`. Seat links (player ids) never appear in the records.
+

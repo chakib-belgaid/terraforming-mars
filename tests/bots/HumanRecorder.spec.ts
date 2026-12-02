@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {HumanRecorder} from '@/server/bots/HumanRecorder';
+import {Consent} from '@/server/bots/Consent';
 import {Suggestion} from '@/server/bots/Model';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {Phase} from '@/common/Phase';
@@ -19,6 +20,7 @@ type Line = {
   choice?: number;
   reason?: string;
   advice?: {suggested?: number, followed?: boolean, reason?: string};
+  contributor?: string;
   result?: {gameId: string, players: Array<unknown>, winners: Array<string>};
 };
 
@@ -31,11 +33,15 @@ describe('HumanRecorder', () => {
   let player: TestPlayer;
   let file: string;
   let recorder: HumanRecorder;
+  let consent: Consent;
+  const contributor = 'c0123456789abcdef0123';
 
   beforeEach(() => {
     [game, player] = testGame(2);
     file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-record-')), 'decisions.jsonl');
-    recorder = new HumanRecorder(file, true);
+    consent = new Consent(false);
+    consent.update(player, contributor, true);
+    recorder = new HumanRecorder(file, consent);
   });
 
   /* Records `player`'s `answer` to `input` the way the input route does. */
@@ -57,6 +63,7 @@ describe('HumanRecorder', () => {
     expect(line.type).eq('decision');
     expect(line.decision?.color).eq(player.color);
     expect(line.decision?.observation?.hand).is.an('array');
+    expect(line.contributor).eq(contributor);
     const chosen = line.decision?.choices[line.choice ?? -1]?.response;
     expect(chosen !== undefined && sameResponse(chosen, response)).is.true;
   });
@@ -113,13 +120,18 @@ describe('HumanRecorder', () => {
     expect(lines[0].result?.winners).is.not.empty;
   });
 
-  it('records only Train AI games unless told to record every game', async () => {
-    const trainingOnly = new HumanRecorder(file, false);
-    const [, trainee] = testGame(2, {trainAi: true}, '-train');
-    player.setWaitingFor(new SelectAmount('How many', undefined, 0, 2));
-    trainee.setWaitingFor(new SelectAmount('How many', undefined, 0, 2));
+  it('records only players who share', async () => {
+    const [, other] = testGame(2, {}, '-other');
+    other.setWaitingFor(new SelectAmount('How many', undefined, 0, 2));
+    expect(await recorder.capture(other, {type: 'amount', amount: 1}), 'no contributor id').is.undefined;
 
-    expect(await trainingOnly.capture(player, {type: 'amount', amount: 1})).is.undefined;
-    expect(await trainingOnly.capture(trainee, {type: 'amount', amount: 2})).is.not.undefined;
+    consent.update(other, 'cfedcba9876543210fedc', undefined);
+    expect(await recorder.capture(other, {type: 'amount', amount: 1}), 'default is off').is.undefined;
+
+    consent.update(other, 'cfedcba9876543210fedc', true);
+    expect(await recorder.capture(other, {type: 'amount', amount: 1})).is.not.undefined;
+
+    consent.update(other, 'cfedcba9876543210fedc', false);
+    expect(await recorder.capture(other, {type: 'amount', amount: 1}), 'withdrawn').is.undefined;
   });
 });
