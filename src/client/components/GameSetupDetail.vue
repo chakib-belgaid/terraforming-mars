@@ -75,6 +75,7 @@
         <div v-if="gameOptions.showVP === 'all'" class="game-config realtime-vp" v-i18n>real-time vp</div>
         <div v-if="gameOptions.showVP === 'none'" class="game-config hidden-vp" v-i18n>hidden vp</div>
         <div v-if="gameOptions.undoOption" class="game-config undo" v-i18n>undo</div>
+        <div v-if="gameOptions.trainAi" class="game-config generic" v-i18n>Train AI</div>
       </li>
       <li v-if="gameOptions.twoCorpsVariant"><div class="setup-item" v-i18n>Merger</div></li>
       <li v-if="gameOptions.bannedCards.length > 0"><div class="setup-item" v-i18n>Banned cards:</div>{{ gameOptions.bannedCards.join(', ') }}</li>

@@ -37,14 +37,13 @@ function requiredInput(player: IPlayer): PlayerInput | undefined {
  * hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
  * (default db/tmbot-seats.json), so they survive restarts.
  *
- * With `TMBOT_ADVICE=1`, the bot also suggests answers to people's inputs (see `suggest`).
+ * In Train AI games, the bot also suggests answers to people's inputs (see `suggest`).
  */
 export class BotDriver {
   public static readonly INSTANCE = new BotDriver(
     modelFromEnvironment(),
     Number(process.env.TMBOT_DELAY_MS ?? 0),
-    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'),
-    process.env.TMBOT_ADVICE === '1');
+    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'));
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
@@ -60,7 +59,6 @@ export class BotDriver {
     private readonly model: IModel | undefined,
     private readonly delayMs: number = 0,
     private readonly seatsFile: string | undefined = undefined,
-    private readonly adviceOn: boolean = false,
   ) {
     this.seats = new Set(this.readSeats());
   }
@@ -108,21 +106,21 @@ export class BotDriver {
     return this.model !== undefined;
   }
 
-  /** True when the bot suggests answers to people's inputs. */
-  public get advises(): boolean {
-    return this.enabled && this.adviceOn;
+  /** True when the bot suggests answers to the people playing `game`: a Train AI game, with a model. */
+  public advises(game: IGame): boolean {
+    return this.enabled && game.gameOptions.trainAi === true;
   }
 
   /**
    * Suggests an answer to the input `player` is waiting for, as the bot would answer it.
    *
-   * Leaves the game as it is. Undefined when advice is off, the player has nothing to answer or the
-   * input is optional, or the player's request changed while the bot was thinking.
+   * Leaves the game as it is. Undefined when the bot does not advise in this game, the player has
+   * nothing to answer or the input is optional, or the player's request changed while the bot was thinking.
    */
   public async suggest(player: IPlayer): Promise<Suggestion | undefined> {
     const input = player.getWaitingFor();
     const requestId = player.requestId;
-    if (!this.advises || input === undefined || input.optional || requestId === undefined) {
+    if (!this.advises(player.game) || input === undefined || input.optional || requestId === undefined) {
       return undefined;
     }
     const known = this.suggestionFor(player);

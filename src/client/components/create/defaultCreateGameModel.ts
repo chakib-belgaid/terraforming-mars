@@ -43,6 +43,7 @@ export function defaultCreateGameModel(): CreateGameModel {
     aresExtremeVariant: false,
     politicalAgendasExtension: 'Standard',
     undoOption: false,
+    trainAi: false,
     showTimers: true,
     fastModeOption: false,
     removeNegativeGlobalEventsOption: false,

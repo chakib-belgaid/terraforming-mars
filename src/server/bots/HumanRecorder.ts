@@ -64,11 +64,14 @@ function errorText(err: unknown): string {
  * Answers that no sequence of choices builds are written as `skip` lines instead, so gaps in
  * choice enumeration can be counted. A `result` line follows the last move of each game.
  *
- * Active only when `TMBOT_RECORD` names a file, to which JSON lines are appended. Recording never
- * changes the game: its errors are logged, not thrown.
+ * Train AI games are always recorded. With `TMBOT_RECORD` naming a file, every game is, to that
+ * file; otherwise lines go to db/human-decisions.jsonl. Recording never changes the game: its
+ * errors are logged, not thrown.
  */
 export class HumanRecorder {
-  public static readonly INSTANCE = new HumanRecorder(process.env.TMBOT_RECORD);
+  public static readonly INSTANCE = new HumanRecorder(
+    process.env.TMBOT_RECORD || path.join('db', 'human-decisions.jsonl'),
+    (process.env.TMBOT_RECORD ?? '') !== '');
 
   private stream: fs.WriteStream | undefined;
   private step = 0;
@@ -76,11 +79,15 @@ export class HumanRecorder {
   /** Games whose result has been written. */
   private readonly ended = new Set<GameId>();
 
-  constructor(private readonly file: string | undefined) {}
+  /**
+   * @param file the file JSON lines are appended to
+   * @param everyGame true to record every game, not only Train AI games
+   */
+  constructor(private readonly file: string, private readonly everyGame: boolean) {}
 
-  /** True when decisions are recorded. */
-  public get enabled(): boolean {
-    return this.file !== undefined && this.file !== '';
+  /** True when the decisions people make in `game` are recorded. */
+  public records(game: IGame): boolean {
+    return this.everyGame || game.gameOptions.trainAi === true;
   }
 
   /**
@@ -88,11 +95,11 @@ export class HumanRecorder {
    *
    * Call before the game processes the answer, then `commit` once it accepts it. With `advice`, each
    * line also says what the bot suggested and why the person answered as they did. Undefined when
-   * there is nothing to record: recording is off, or the input is an optional one bots never answer.
+   * there is nothing to record: the game is not recorded, or the input is an optional one bots never answer.
    */
   public async capture(player: IPlayer, response: InputResponse, advice?: Advice): Promise<Recording | undefined> {
     const input = player.getWaitingFor();
-    if (!this.enabled || input === undefined || input.optional) {
+    if (!this.records(player.game) || input === undefined || input.optional) {
       return undefined;
     }
     const game = player.game;
@@ -163,7 +170,7 @@ export class HumanRecorder {
 
   /** Writes `game`'s result if it has ended and its result is not written yet. */
   public maybeRecordResult(game: IGame): void {
-    if (!this.enabled || game.phase !== Phase.END || this.ended.has(game.id)) {
+    if (!this.records(game) || game.phase !== Phase.END || this.ended.has(game.id)) {
       return;
     }
     this.ended.add(game.id);
@@ -183,7 +190,7 @@ export class HumanRecorder {
   }
 
   private write(lines: ReadonlyArray<string>): void {
-    if (this.file === undefined || lines.length === 0) {
+    if (lines.length === 0) {
       return;
     }
     if (this.stream === undefined) {

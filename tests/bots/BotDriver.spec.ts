@@ -11,11 +11,12 @@ import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
+import {GameOptions} from '@/server/game/GameOptions';
 
-function newGame(): [IGame, Player, Player] {
+function newGame(options: Partial<GameOptions> = {}): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
   const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-bot-test');
-  const game = Game.newInstance('g-bot-test', [human, bot], human, 's-bot-test', {}, new SeededRandom(0.25));
+  const game = Game.newInstance('g-bot-test', [human, bot], human, 's-bot-test', options, new SeededRandom(0.25));
   return [game, human, bot];
 }
 
@@ -137,9 +138,9 @@ describe('BotDriver', () => {
     expect(human.needsToDraft).is.true;
   });
 
-  it('suggests an answer to a person without changing the game', async () => {
-    const [, human] = newGame();
-    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0, undefined, true);
+  it('suggests an answer to a person in a Train AI game, without changing the game', async () => {
+    const [, human] = newGame({trainAi: true});
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
     const input = human.getWaitingFor();
 
     const suggestion = await driver.suggest(human);
@@ -153,11 +154,11 @@ describe('BotDriver', () => {
     expect(driver.suggestionFor(human)).is.undefined;
   });
 
-  it('suggests nothing while advice is off', async () => {
-    const [, human] = newGame();
+  it('suggests nothing outside Train AI games', async () => {
+    const [game, human] = newGame();
     const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
 
-    expect(driver.advises).is.false;
+    expect(driver.advises(game)).is.false;
     expect(await driver.suggest(human)).is.undefined;
   });
 

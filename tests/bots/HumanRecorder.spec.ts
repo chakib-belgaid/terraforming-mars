@@ -35,7 +35,7 @@ describe('HumanRecorder', () => {
   beforeEach(() => {
     [game, player] = testGame(2);
     file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-record-')), 'decisions.jsonl');
-    recorder = new HumanRecorder(file);
+    recorder = new HumanRecorder(file, true);
   });
 
   /* Records `player`'s `answer` to `input` the way the input route does. */
@@ -113,10 +113,13 @@ describe('HumanRecorder', () => {
     expect(lines[0].result?.winners).is.not.empty;
   });
 
-  it('records nothing when off', async () => {
-    const off = new HumanRecorder(undefined);
+  it('records only Train AI games unless told to record every game', async () => {
+    const trainingOnly = new HumanRecorder(file, false);
+    const [, trainee] = testGame(2, {trainAi: true}, '-train');
     player.setWaitingFor(new SelectAmount('How many', undefined, 0, 2));
+    trainee.setWaitingFor(new SelectAmount('How many', undefined, 0, 2));
 
-    expect(await off.capture(player, {type: 'amount', amount: 1})).is.undefined;
+    expect(await trainingOnly.capture(player, {type: 'amount', amount: 1})).is.undefined;
+    expect(await trainingOnly.capture(trainee, {type: 'amount', amount: 2})).is.not.undefined;
   });
 });

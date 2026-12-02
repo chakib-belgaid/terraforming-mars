@@ -12,7 +12,7 @@
       </template>
     </template>
     <div v-if="waitingfor !== undefined" class="wf-root">
-      <BotAdvice v-if="!waitingfor.optional && requestId !== undefined"
+      <BotAdvice v-if="!waitingfor.optional && requestId !== undefined && playerView.game.gameOptions.trainAi"
         :key="requestId"
         :playerId="playerView.id"
         :requestId="requestId"
@@ -77,7 +77,7 @@ type DataModel = {
   playersWaitingFor: Array<Color>,
   /** Changes with every new player view, so the input starts fresh. */
   inputKey: number,
-  /** The player's explanation of their next answer, typed in the bot advice panel. */
+  /** The player's explanation of their next answer, typed in the bot advice panel of a Train AI game. */
   reason: string,
 }
 

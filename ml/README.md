@@ -493,9 +493,11 @@ games each, on all 12 boards.
 ## Record people's games
 
 To learn from a strong player rather than from self-play, the game server can record the
-decisions people make, in the same JSON lines as the harness's `--log`. Set `TMBOT_RECORD` to a
-file; without it nothing is recorded. The image from `ml/Dockerfile` records to
-`/usr/src/app/db/human-decisions.jsonl` on the `tmbot-db` volume (`-e TMBOT_RECORD=` turns it off).
+decisions people make, in the same JSON lines as the harness's `--log`. Train AI games (below)
+are always recorded, to `db/human-decisions.jsonl`. With `TMBOT_RECORD` naming a file, every game
+is recorded, to that file. The image from `ml/Dockerfile` sets it to
+`/usr/src/app/db/human-decisions.jsonl` on the `tmbot-db` volume (`-e TMBOT_RECORD=` limits
+recording to Train AI games).
 
 Each answer a person sends becomes the decisions a bot seat would have been asked for the same
 input (`src/server/harness/Replay.ts`): the same prompt, choices and observation, with the index
@@ -524,18 +526,19 @@ Prelude 2), 50 decisions over three generations, including initial cards, the dr
 paid with steel and titanium, an ocean, card actions and patents sold one at a time, all
 matched a choice: no skips. Games with the undo option record a move even when it is undone.
 
-### Play with the bot's advice
+### Train AI games
 
-With `TMBOT_ADVICE=1` as well (and a model), each input a person answers shows the bot's
-suggested answer above it, with a "Play it" button and a "Why?" box. A suggested tile is
-highlighted on the board. The person either plays the suggestion or answers as usual; whatever
-they type in the box goes with their answer. Each recorded decision then also holds `advice`:
+On a server with a model, the start screen offers **Train AI** beside New game. It opens the
+create-game form with Train AI ticked and a bot seated; players, expansions and board are chosen as
+usual, and the box can also be ticked from New game. In a Train AI game, each input a person
+answers shows the bot's suggested answer above it, with a "Play it" button and a "Why?" box. A
+suggested tile is highlighted on the board. The person either plays the suggestion or answers as
+usual; whatever they type in the box goes with their answer. Each recorded decision then also holds `advice`:
 `suggested`, the index the bot picked in that same decision (absent when its answer never asked
 it), `followed`, true when the person sent the suggested answer, and `reason`, the text typed.
 `tmbot.dataset` ignores these fields; they are there to study where and why the person disagrees.
 
 ```bash
-docker run -d -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db -e TMBOT_ADVICE=1 tmbot
 jq -c 'select(.advice.followed == false) | {prompt: .decision.prompt, choice: .decision.choices[.choice].label, bot: .decision.choices[.advice.suggested].label, reason: .advice.reason}' \
   data/human/human-decisions.jsonl
 ```

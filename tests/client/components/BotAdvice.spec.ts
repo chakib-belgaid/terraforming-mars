@@ -1,8 +1,8 @@
 import {flushPromises, mount} from '@vue/test-utils';
 import {globalConfig} from './getLocalVue';
 import {expect} from 'chai';
-import {afterEach, beforeEach, vi} from 'vitest';
-import BotAdvice, {forgetWhetherAdviceIsOn} from '@/client/components/BotAdvice.vue';
+import {afterEach, vi} from 'vitest';
+import BotAdvice from '@/client/components/BotAdvice.vue';
 import {AdviceResponseModel} from '@/common/models/AdviceModel';
 
 describe('BotAdvice', () => {
@@ -23,10 +23,6 @@ describe('BotAdvice', () => {
   function mountAdvice(requestId: string) {
     return mount(BotAdvice, {...globalConfig, props: {playerId: 'p-player-id', requestId, reason: ''}});
   }
-
-  beforeEach(() => {
-    forgetWhetherAdviceIsOn();
-  });
 
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -60,14 +56,11 @@ describe('BotAdvice', () => {
     expect(wrapper.find('button').exists()).is.false;
   });
 
-  it('stays hidden, and stops asking, when the server gives no advice', async () => {
-    const fetchStub = serve(404, {});
+  it('hides itself when the server gives no advice', async () => {
+    serve(404, {});
     const wrapper = mountAdvice('r-1');
-    await flushPromises();
-    mountAdvice('r-2');
     await flushPromises();
 
     expect(wrapper.find('.bot-advice').exists()).is.false;
-    expect(fetchStub.mock.calls).has.length(1);
   });
 });

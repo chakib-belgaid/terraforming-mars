@@ -20,16 +20,6 @@
   </div>
 </template>
 
-<script lang="ts">
-/* Whether the server gives advice: unknown until it first answers. The panel stays hidden until it does. */
-let adviceOn: boolean | undefined;
-
-/** for testing */
-export function forgetWhetherAdviceIsOn(): void {
-  adviceOn = undefined;
-}
-</script>
-
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, ref} from 'vue';
 import AppButton from '@/client/components/common/AppButton.vue';
@@ -62,7 +52,7 @@ function spaceIds(value: unknown): Array<string> {
   return own.concat(Object.values(value).flatMap(spaceIds));
 }
 
-const state = ref<'off' | 'thinking' | 'ready' | 'none'>(adviceOn === true ? 'thinking' : 'off');
+const state = ref<'off' | 'thinking' | 'ready' | 'none'>('thinking');
 const advice = ref<AdviceModel | undefined>(undefined);
 const suggestsSpace = computed(() => advice.value !== undefined && spaceIds(advice.value.response).length > 0);
 
@@ -73,17 +63,15 @@ function play() {
 }
 
 onMounted(async () => {
-  if (props.requestId === undefined || adviceOn === false) {
+  if (props.requestId === undefined) {
     return;
   }
   try {
     const response = await fetch(`${paths.API_TMBOT_ADVICE}?id=${props.playerId}`);
     if (response.status === statusCode.notFound) {
-      adviceOn = false;
       state.value = 'off';
       return;
     }
-    adviceOn = true;
     const body: AdviceResponseModel | undefined = response.ok ? await response.json() : undefined;
     if (body?.advice !== undefined && body.advice.requestId === props.requestId) {
       advice.value = body.advice;
@@ -96,7 +84,7 @@ onMounted(async () => {
     }
   } catch (e) {
     console.warn('Unable to get the bot\'s suggestion', e);
-    state.value = adviceOn === true ? 'none' : 'off';
+    state.value = 'none';
   }
 });
 

@@ -179,7 +179,7 @@ describe('PlayerInput', () => {
     const game = Game.newInstance('gameid', [player], player, 'spectatorid');
     await scaffolding.ctx.gameLoader.add(game);
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-route-')), 'decisions.jsonl');
-    const recorder = new HumanRecorder(file);
+    const recorder = new HumanRecorder(file, true);
     const powerPlant: OrOptionsResponse = {type: 'or', index: 1, response: {type: 'projectCard', card: CardName.POWER_PLANT_STANDARD_PROJECT, payment: Payment.of({megacredits: 11})}};
 
     const post = scaffolding.post(new PlayerInput(0, recorder), res);

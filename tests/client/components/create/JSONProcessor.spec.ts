@@ -134,6 +134,7 @@ const TEMPLATE_EXPECTED: CreateGameModel = {
   aresExtremeVariant: false,
   politicalAgendasExtension: 'Standard',
   undoOption: false,
+  trainAi: false,
   showTimers: true,
   fastModeOption: false,
   removeNegativeGlobalEventsOption: false,

@@ -10,7 +10,7 @@ import {AdviceModel, AdviceResponseModel} from '@/common/models/AdviceModel';
 /**
  * Suggests how the player whose id is given should answer the input they are waiting for, as the bot would.
  *
- * Not found unless the server runs with a model and `TMBOT_ADVICE=1`.
+ * Not found unless the game is a Train AI game and the server runs with a model.
  */
 export class ApiTmbotAdvice extends Handler {
   public static readonly INSTANCE = new ApiTmbotAdvice();
@@ -21,14 +21,14 @@ export class ApiTmbotAdvice extends Handler {
   }
 
   public override async get(_req: Request, res: Response, ctx: Context): Promise<void> {
-    if (!this.driver.advises) {
-      throw RouteError.notFound('Advice is off: start the server with a model and TMBOT_ADVICE=1.');
-    }
     const playerId = ctx.urlParams.playerId('id');
     const game = await ctx.gameLoader.getGame(playerId);
     const player = game?.players.find((p) => p.id === playerId);
     if (player === undefined) {
       throw RouteError.notFound('cannot find a game for that player');
+    }
+    if (!this.driver.advises(player.game)) {
+      throw RouteError.notFound('The bot advises only in Train AI games, on a server with a model.');
     }
     if (!this.isUser(player.user, ctx)) {
       throw RouteError.forbidden();

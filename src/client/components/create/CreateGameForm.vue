@@ -17,6 +17,12 @@
               <AppButton class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
               <AppButton class="create-game-remove-bot" title="Remove bot" :disabled="lastBotSeat === undefined" @click="removeBot" />
             </div>
+            <template v-if="botsAvailable">
+              <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
+              <label for="trainAi-checkbox" title="The bot suggests each of your moves, and your decisions are recorded to train it">
+                <span v-i18n>Train AI</span>
+              </label>
+            </template>
           </div>
 
           <div class="create-game-page-column">
@@ -682,6 +688,8 @@ export default defineComponent({
   mounted() {
     setDocumentTitle('Create New Game');
     this.restoreLastSettings();
+    // The start screen's Train AI link opens this form as new-game?mode=train.
+    this.trainAi = new URLSearchParams(window.location.search).get('mode') === 'train';
     this.loadBotStatus();
 
     // Set the viewport width to width=device-width on the create game form so mobile browsers use their actual CSS viewport width.
@@ -738,6 +746,7 @@ export default defineComponent({
         aresExtremeVariant: this.aresExtremeVariant,
         politicalAgendasExtension: this.politicalAgendasExtension,
         undoOption: this.undoOption,
+        trainAi: this.botsAvailable && this.trainAi,
         showTimers: this.showTimers,
         fastModeOption: this.fastModeOption,
         removeNegativeGlobalEventsOption: this.removeNegativeGlobalEventsOption,
@@ -828,6 +837,9 @@ export default defineComponent({
         if (response.ok) {
           const status: BotStatusModel = await response.json();
           this.botsAvailable = status.enabled === true;
+          if (this.botsAvailable && this.trainAi && this.lastBotSeat === undefined) {
+            this.addBot();
+          }
         }
       } catch {
         // A server that cannot say plays no bots.

@@ -24,20 +24,25 @@ describe('ApiTmbotAdvice', () => {
     res = new MockResponse();
   });
 
-  it('is not found while advice is off', async () => {
-    scaffolding.url = '/api/tmbot/advice?id=p-some-player-id';
+  async function seat(trainAi: boolean): Promise<Player> {
+    const human = new Player('human', 'red', false, 0, 'p-red-advice');
+    const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-advice');
+    const game = Game.newInstance('g-advice', [human, bot], human, 's-advice', {trainAi}, new SeededRandom(0.5));
+    await scaffolding.ctx.gameLoader.add(game);
+    scaffolding.url = `/api/tmbot/advice?id=${human.id}`;
+    return human;
+  }
+
+  it('is not found outside a Train AI game', async () => {
+    await seat(false);
     await scaffolding.get(new ApiTmbotAdvice(new BotDriver(firstChoice)), res);
     expect(res.statusCode).eq(statusCode.notFound);
   });
 
-  it('suggests how a person should answer', async () => {
-    const human = new Player('human', 'red', false, 0, 'p-red-advice');
-    const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-advice');
-    const game = Game.newInstance('g-advice', [human, bot], human, 's-advice', {}, new SeededRandom(0.5));
-    await scaffolding.ctx.gameLoader.add(game);
-    scaffolding.url = `/api/tmbot/advice?id=${human.id}`;
+  it('suggests how a person should answer in a Train AI game', async () => {
+    const human = await seat(true);
 
-    await scaffolding.get(new ApiTmbotAdvice(new BotDriver(firstChoice, 0, undefined, true)), res);
+    await scaffolding.get(new ApiTmbotAdvice(new BotDriver(firstChoice)), res);
 
     expect(res.statusCode).eq(statusCode.ok);
     const {advice} = JSON.parse(res.content) as AdviceResponseModel;

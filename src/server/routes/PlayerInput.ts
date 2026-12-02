@@ -106,7 +106,7 @@ export class PlayerInput extends Handler {
         await this.performUndo(req, res, ctx, player);
       } else {
         const advice = {suggestion: BotDriver.INSTANCE.suggestionFor(player), reason};
-        const recording = this.recorder.enabled && !BotDriver.INSTANCE.isBot(player) ?
+        const recording = this.recorder.records(player.game) && !BotDriver.INSTANCE.isBot(player) ?
           await this.recorder.capture(player, entity, advice) :
           undefined;
         player.process(entity);
