@@ -9,9 +9,9 @@ import {isBotName} from '@/common/bots/botNames';
 import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
-import {describeSpaces, observe} from '@/server/harness/Observation';
 import {DecisionContext} from '@/server/harness/Policy';
-import {BotDecision, IModel, modelFromEnvironment} from './Model';
+import {HumanRecorder} from './HumanRecorder';
+import {BotDecision, IModel, botDecision, modelFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
 const MAX_MOVES_PER_WAKE = 2000;
@@ -127,6 +127,8 @@ export class BotDriver {
     for (let moves = 0; moves < MAX_MOVES_PER_WAKE; moves++) {
       this.again.delete(game.id);
       if (game.phase === Phase.END) {
+        // A bot's move may end the game, after the last move a person made.
+        HumanRecorder.INSTANCE.maybeRecordResult(game);
         return;
       }
       // Optional inputs, such as the draft repick offered while others draft, are not turns:
@@ -171,17 +173,7 @@ export class BotDriver {
   }
 
   private async ask(game: IGame, player: IPlayer, prompt: string, choices: ReadonlyArray<Choice>, input: PlayerInput): Promise<number> {
-    const decision: BotDecision = {
-      gameId: game.id,
-      step: this.step++,
-      generation: game.generation,
-      phase: game.phase,
-      color: player.color,
-      prompt,
-      choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
-      observation: observe(game, player),
-      spaces: describeSpaces(game, player, choices.map((choice) => choice.response)),
-    };
+    const decision = botDecision(game, player, this.step++, prompt, choices);
     const context: DecisionContext = {game, player, input, choices};
     const choice = await this.askModel(decision);
     return choice ?? this.fallback.choose(decision, context);

@@ -489,3 +489,37 @@ launchctl bootout gui/$(id -u)/local.tmbot.serve                                
 The model is strongest where it was trained. `mix-1` trained at two to five drafted players with
 Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos in about half the
 games each, on all 12 boards.
+
+## Record people's games
+
+To learn from a strong player rather than from self-play, the game server can record the
+decisions people make, in the same JSON lines as the harness's `--log`. Set `TMBOT_RECORD` to a
+file; without it nothing is recorded. The image from `ml/Dockerfile` records to
+`/usr/src/app/db/human-decisions.jsonl` on the `tmbot-db` volume (`-e TMBOT_RECORD=` turns it off).
+
+Each answer a person sends becomes the decisions a bot seat would have been asked for the same
+input (`src/server/harness/Replay.ts`): the same prompt, choices and observation, with the index
+of the choice that leads to the person's answer. Inputs answered one part at a time, such as
+buying ten initial cards or selling several patents, become one decision per card. Bot seats,
+optional inputs and answers the game rejects are not recorded. An answer that no sequence of
+choices builds becomes a `skip` line instead: an amount `expand` does not offer, or a payment
+mix neither of its two payment strategies builds. A `result` line follows each game's last move,
+and the server log then says how many decisions and skips the game gave.
+
+```bash
+docker cp $(docker ps -qf ancestor=tmbot):/usr/src/app/db/human-decisions.jsonl data/human/
+jq -r 'select(.type == "skip") | "\(.inputType) \(.reason)"' data/human/human-decisions.jsonl | sort | uniq -c
+uv run python -m tmbot.dataset data/human/human-decisions.jsonl --out data/human-shards
+uv run python -m tmbot.train data/human-shards --init models/mix-1 --out models/human-1 --epochs 2
+```
+
+The dataset keeps only finished games, as for harness logs. Every recorded decision is a
+person's, and their outcome (`won`, `margin`) trains the value head too. The engine's card
+table matches the one `mix-1` was trained with, so `--init models/mix-1` loads. A few games
+give a few hundred decisions each, far fewer than self-play, so fine-tuning will want a lower
+`--lr` or a mix with self-play shards; that choice waits for enough recorded games.
+
+In a two-player test against `mix-1` through the web client (draft, Corporate Era, Prelude,
+Prelude 2), 50 decisions over three generations, including initial cards, the draft, card plays
+paid with steel and titanium, an ocean, card actions and patents sold one at a time, all
+matched a choice: no skips. Games with the undo option record a move even when it is undone.

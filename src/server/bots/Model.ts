@@ -1,6 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type * as Ort from 'onnxruntime-web';
+import {IGame} from '@/server/IGame';
+import {IPlayer} from '@/server/IPlayer';
+import {Choice} from '@/server/harness/Choices';
+import {describeSpaces, observe} from '@/server/harness/Observation';
 import {Decision} from '@/server/harness/Policy';
 import {CardTable} from './CardTable';
 import {EncodableDecision, encodeDecision} from './Encoder';
@@ -9,6 +13,21 @@ const SERVICE_TIMEOUT_MS = 10_000;
 
 /** A decision as the bot's models see it: the harness decision, with its observation and space facts typed. */
 export type BotDecision = Decision & EncodableDecision;
+
+/** Builds the decision `player` faces when picking one of `choices` for `prompt`, as `player` sees `game` now. */
+export function botDecision(game: IGame, player: IPlayer, step: number, prompt: string, choices: ReadonlyArray<Choice>): BotDecision {
+  return {
+    gameId: game.id,
+    step,
+    generation: game.generation,
+    phase: game.phase,
+    color: player.color,
+    prompt,
+    choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
+    observation: observe(game, player),
+    spaces: describeSpaces(game, player, choices.map((choice) => choice.response)),
+  };
+}
 
 /** A trained model that picks one of a decision's choices. */
 export interface IModel {

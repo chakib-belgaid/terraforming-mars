@@ -17,6 +17,7 @@ import {RouteError} from './RouteError';
 import {readBody} from './readBody';
 import {stringToNumber} from '../database/utils';
 import {BotDriver} from '@/server/bots/BotDriver';
+import {HumanRecorder} from '@/server/bots/HumanRecorder';
 
 export const playerInputMetrics = {
   responseInterval: new prometheus.Histogram({
@@ -30,7 +31,9 @@ export const playerInputMetrics = {
 export class PlayerInput extends Handler {
   public static readonly INSTANCE = new PlayerInput();
 
-  public constructor(private readonly minResponseIntervalMs = stringToNumber(process.env.MIN_RESPONSE_INTERVAL_MS, 0)) {
+  public constructor(
+    private readonly minResponseIntervalMs = stringToNumber(process.env.MIN_RESPONSE_INTERVAL_MS, 0),
+    private readonly recorder = HumanRecorder.INSTANCE) {
     super();
   }
 
@@ -101,7 +104,11 @@ export class PlayerInput extends Handler {
       if (this.isWaitingForUndo(player, entity)) {
         await this.performUndo(req, res, ctx, player);
       } else {
+        const recording = this.recorder.enabled && !BotDriver.INSTANCE.isBot(player) ?
+          await this.recorder.capture(player, entity) :
+          undefined;
         player.process(entity);
+        this.recorder.commit(recording);
         BotDriver.INSTANCE.wake(player.game);
         responses.writeJson(res, ctx, Server.getPlayerModel(player));
       }
