@@ -13,6 +13,10 @@
                 {{ getPlayersCountText(pCount) }}
               </label>
             </div>
+            <div v-if="botsAvailable" class="create-game-bot-buttons">
+              <AppButton class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
+              <AppButton class="create-game-remove-bot" title="Remove bot" :disabled="lastBotSeat === undefined" @click="removeBot" />
+            </div>
           </div>
 
           <div class="create-game-page-column">
@@ -406,7 +410,6 @@
           <div class="create-game-players-cont">
             <div class="create-game-page-column">
               <h4 v-i18n>Players</h4>
-              <AppButton v-if="botsAvailable" class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
             </div>
             <div class="container">
               <div class="columns">
@@ -583,7 +586,7 @@ import {sanitizeEscapeVelocityOptions} from '@/common/game/escapeVelocity';
 import {validateNewGameConfig, validationDetails, ValidationErrors} from '@/common/game/validateNewGameConfig';
 import ValidationErrorsPopup from './ValidationErrorsPopup.vue';
 import {getPreferences, PreferencesManager} from '@/client/utils/PreferencesManager';
-import {nextBotName} from '@/common/bots/botNames';
+import {isBotName, nextBotName} from '@/common/bots/botNames';
 import {BotStatusModel} from '@/common/models/BotStatusModel';
 
 /** The most seats a game has, as the № of Players choices offer. */
@@ -802,6 +805,15 @@ export default defineComponent({
     canAddBot(): boolean {
       return this.emptyOpponentSeat !== undefined || this.playersCount < MAX_PLAYERS;
     },
+    /* The last seat after the first that a bot plays. */
+    lastBotSeat(): number | undefined {
+      for (let index = this.playersCount - 1; index > 0; index--) {
+        if (isBotName(this.players[index].name)) {
+          return index;
+        }
+      }
+      return undefined;
+    },
     isPoliticalAgendasExtensionEnabled(): Boolean {
       return this.politicalAgendasExtension !== 'Standard';
     },
@@ -832,6 +844,27 @@ export default defineComponent({
         this.playersCount++;
       }
       this.players[index].name = nextBotName(this.getPlayers.map((player) => player.name));
+    },
+    /**
+     * Removes the last bot seat after the first.
+     *
+     * The seats after it move up one, keeping their colors and who goes first.
+     */
+    removeBot() {
+      const index = this.lastBotSeat;
+      if (index === undefined) {
+        return;
+      }
+      const [seat] = this.players.splice(index, 1);
+      seat.name = '';
+      this.playersCount--;
+      // The freed seat comes back first, color and all, when a seat is added.
+      this.players.splice(this.playersCount, 0, seat);
+      if (this.firstIndex === index + 1) {
+        this.firstIndex = 1;
+      } else if (this.firstIndex > index + 1) {
+        this.firstIndex--;
+      }
     },
     restoreLastSettings() {
       if (!this.rememberSettings) {

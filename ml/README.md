@@ -378,11 +378,11 @@ Or serve the model from Python:
    PORT=8090 TMBOT_URL=http://127.0.0.1:8765 npx tsx src/server/server.ts
    ```
 
-3. Create a game at http://localhost:8090/new-game, with **Add bot** once for each bot (it
-   seats "tmbot 1", "tmbot 2", ...) or by naming seats `tmbot` (any name starting with "tmbot"
-   works). Each bot seat plays itself and sees only what its seat may see: its own hand and
-   the public board. The button shows only when the server plays bots, which it says at
-   `api/tmbot` (`{"enabled": true}`).
+3. Create a game at http://localhost:8090/new-game, with **Add bot** once for each bot (it seats
+   "tmbot 1", "tmbot 2", ...; **Remove bot** takes the last one away) or by naming seats `tmbot`
+   (any name starting with "tmbot" works). Each bot seat plays itself and sees only what its seat
+   may see: its own hand and the public board. The buttons show only when the server plays bots,
+   which it says at `api/tmbot` (`{"enabled": true}`).
 
 To hand a seat of a game that already exists to the bot, use that seat's player link:
 

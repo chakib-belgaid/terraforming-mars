@@ -276,7 +276,7 @@ describe('CreateGameForm', () => {
     });
   });
 
-  it('offers Add bot only when the server plays bots', async () => {
+  it('offers the bot buttons, under the player count, only when the server plays bots', async () => {
     const originalFetch = global.fetch;
     try {
       for (const enabled of [true, false]) {
@@ -288,7 +288,9 @@ describe('CreateGameForm', () => {
           ...globalConfig,
         });
         await flushPromises();
-        expect(wrapper.find('.create-game-add-bot').exists()).eq(enabled);
+        const playerCount = wrapper.find('.create-game-page-column');
+        expect(playerCount.find('.create-game-add-bot').exists()).eq(enabled);
+        expect(playerCount.find('.create-game-remove-bot').exists()).eq(enabled);
       }
     } finally {
       global.fetch = originalFetch;
@@ -334,5 +336,43 @@ describe('CreateGameForm', () => {
     expect(wrapper.vm.canAddBot).is.false;
     expect(wrapper.vm.playersCount).eq(6);
     expect(wrapper.vm.getPlayers.some((player) => player.name.startsWith('tmbot'))).is.false;
+  });
+
+  it('removes the last bot with its seat', () => {
+    const wrapper = shallowMount(CreateGameForm, {
+      ...globalConfig,
+    });
+    wrapper.vm.addBot();
+    wrapper.vm.addBot();
+
+    wrapper.vm.removeBot();
+
+    expect(wrapper.vm.playersCount).eq(2);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'tmbot 1']);
+
+    wrapper.vm.removeBot();
+    wrapper.vm.removeBot();
+
+    expect(wrapper.vm.playersCount).eq(1);
+    expect(wrapper.vm.lastBotSeat).is.undefined;
+  });
+
+  it('moves later seats up when a bot leaves', () => {
+    const wrapper = shallowMount(CreateGameForm, {
+      ...globalConfig,
+    });
+    wrapper.vm.playersCount = 3;
+    wrapper.vm.players[1].name = 'tmbot 1';
+    wrapper.vm.players[2].name = 'Bob';
+    wrapper.vm.firstIndex = 3;
+
+    wrapper.vm.removeBot();
+
+    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow']]);
+    expect(wrapper.vm.firstIndex).eq(2);
+
+    wrapper.vm.addBot();
+
+    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['tmbot 1', 'green']]);
   });
 });
