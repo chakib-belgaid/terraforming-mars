@@ -1,4 +1,4 @@
-import {inplaceRemove, copyAndClear as copyAndEmpty, zip} from '../common/utils/utils';
+import {inplaceRemove, copyAndClear as copyAndEmpty, sum, zip} from '../common/utils/utils';
 import {CardName} from '../common/cards/CardName';
 import {IGame} from './IGame';
 import {IPlayer} from './IPlayer';
@@ -202,6 +202,26 @@ export abstract class Draft {
 class StandardDraft extends Draft {
   constructor(game: IGame) {
     super('standard', game);
+  }
+
+  /**
+   * Starts the draft, unless the deck is too short to give every player a full hand.
+   *
+   * Then each player draws what is left, as without the draft, and buys from it: hands of different
+   * sizes cannot be passed around.
+   */
+  override startDraft(save: boolean = true) {
+    if (this.game.draftRound === 1) {
+      const needed = sum(this.game.players.map((player) => this.cardsToDraw(player)));
+      if (!this.game.projectDeck.canDraw(needed)) {
+        for (const player of this.game.players) {
+          player.draftedCards = this.draw(player);
+        }
+        this.endRound();
+        return;
+      }
+    }
+    super.startDraft(save);
   }
 
   override draw(player: IPlayer) {

@@ -10,6 +10,7 @@ import {SelectCard} from '../src/server/inputs/SelectCard';
 import {SelectInitialCards} from '../src/server/inputs/SelectInitialCards';
 import {TestPlayer} from './TestPlayer';
 import {Message} from '@/common/logs/Message';
+import {Phase} from '@/common/Phase';
 
 // Tests for drafting
 describe('drafting', () => {
@@ -114,6 +115,30 @@ describe('drafting', () => {
 
     // A nice next step would be to show that those cards above are for purchase, and acquiring them puts them in cardsInHand
     // and that the rest of them are discarded.
+  });
+
+  it('2 player - project draft - too few cards left to draft', () => {
+    const [game, player, otherPlayer] = testGame(2, {
+      skipInitialShuffling: true,
+      draftVariant: true,
+    });
+    const deck = game.projectDeck;
+    deck.drawPile.length = 0;
+    deck.discardPile.length = 0;
+    unshiftCards(deck.drawPile, [
+      CardName.ACQUIRED_COMPANY,
+      CardName.BIOFERTILIZER_FACILITY,
+      CardName.CAPITAL]);
+
+    game.generation = 1;
+    finishGeneration(game);
+
+    expect(game.phase).eq(Phase.RESEARCH);
+    expect(draftSelection(player)).deep.eq([
+      CardName.ACQUIRED_COMPANY,
+      CardName.BIOFERTILIZER_FACILITY,
+      CardName.CAPITAL]);
+    expect(draftSelection(otherPlayer)).is.empty;
   });
 
   it('2 player - project draft - reselect card', () => {
