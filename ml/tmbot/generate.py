@@ -21,6 +21,8 @@ def generate(
     seats: str = "heuristic:4,heuristic:4",
     expansions: str = "corpera",
     first_seed: int = 1,
+    draft: bool = False,
+    boards: str = "tharsis",
     repo_root: Path = REPO_ROOT,
 ) -> list[Path]:
     """Plays `games` games split across `workers` processes; returns the log paths."""
@@ -38,7 +40,8 @@ def generate(
         command = [
             "npx", "tsx", "src/server/harness/cli.ts",
             "--games", str(count), "--seed", str(seed), "--seats", seats,
-            "--expansions", expansions, "--observe", "--log", str(path),
+            "--expansions", expansions, "--boards", boards, "--observe", "--log", str(path),
+            *(["--draft"] if draft else []),
         ]
         processes.append(subprocess.Popen(command, cwd=repo_root, stderr=subprocess.PIPE, text=True))
         paths.append(path)
@@ -57,9 +60,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seats", default="heuristic:4,heuristic:4")
     parser.add_argument("--expansions", default="corpera")
+    parser.add_argument("--boards", default="tharsis")
+    parser.add_argument("--draft", action="store_true")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
-    paths = generate(args.games, args.workers, args.out, args.seats, args.expansions, args.seed)
+    paths = generate(args.games, args.workers, args.out, args.seats, args.expansions, args.seed, args.draft, args.boards)
     for path in paths:
         print(path)
 

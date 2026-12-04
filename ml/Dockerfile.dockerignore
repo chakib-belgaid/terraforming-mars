@@ -9,5 +9,5 @@
 !src
 !assets
 !scripts
-!ml/models/mix-1/model.onnx
-!ml/models/mix-1/cards.json
+!ml/models/v2-ppo-val/model.onnx
+!ml/models/v2-ppo-val/cards.json

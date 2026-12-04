@@ -2,9 +2,11 @@ import {PlayerInput} from '@/server/PlayerInput';
 import {IPlayer} from '@/server/IPlayer';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {Message} from '@/common/logs/Message';
+import {LogMessageDataType} from '@/common/logs/LogMessageDataType';
 import {Payment, PaymentOptions} from '@/common/inputs/Payment';
 import {Units} from '@/common/Units';
 import {CardName} from '@/common/cards/CardName';
+import {ChoiceMeta} from './Policy';
 import {ICard} from '@/server/cards/ICard';
 import {IProjectCard} from '@/server/cards/IProjectCard';
 import {isIStandardProjectCard, IStandardProjectCard} from '@/server/cards/IStandardProjectCard';
@@ -47,6 +49,8 @@ export type Choice = {
   resolve?: (ask: Ask) => Promise<InputResponse>;
   /** The input the follow-up decisions answer. Set when `resolve` is. */
   input?: PlayerInput;
+  /** Structured metadata extracted from the choice's message (target player, amount, card, etc.). */
+  meta?: ChoiceMeta;
 };
 
 /**
@@ -54,7 +58,12 @@ export type Choice = {
  *
  * `input` is the engine input the choices answer, or a part of it.
  */
-export type Ask = (prompt: string, choices: ReadonlyArray<Choice>, input: PlayerInput) => Promise<number>;
+export type Ask = (
+  prompt: string,
+  choices: ReadonlyArray<Choice>,
+  input: PlayerInput,
+  pendingCards?: ReadonlyArray<string>,
+) => Promise<number>;
 
 /** Bounds on how many choices one decision may offer before it is split into smaller decisions. */
 export type ChoiceLimits = {
@@ -69,6 +78,69 @@ export const DEFAULT_LIMITS: ChoiceLimits = {maxChoices: 128, maxAmounts: 11};
 /** Describes `title` as plain text, leaving `${n}` placeholders in place. */
 export function titleText(title: string | Message): string {
   return typeof title === 'string' ? title : title.message;
+}
+
+function extractMessageMeta(title: string | Message): ChoiceMeta | undefined {
+  if (typeof title === 'string' || title.data.length === 0) {
+    return undefined;
+  }
+  const meta: ChoiceMeta = {};
+  let hasAny = false;
+  for (const datum of title.data) {
+    switch (datum.type) {
+    case LogMessageDataType.PLAYER:
+      meta.target ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.CARD:
+      meta.card ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.AWARD:
+      meta.award ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.MILESTONE:
+      meta.milestone ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.COLONY:
+      meta.colony ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.PARTY:
+      meta.party ??= datum.value;
+      hasAny = true;
+      break;
+    case LogMessageDataType.STRING:
+    case LogMessageDataType.RAW_STRING:
+      if (meta.amount === undefined && /^-?\d+$/.test(datum.value)) {
+        meta.amount = Number(datum.value);
+        hasAny = true;
+      }
+      break;
+    default:
+      break;
+    }
+  }
+  return hasAny ? meta : undefined;
+}
+
+function mergeMeta(parent: ChoiceMeta | undefined, child: ChoiceMeta | undefined): ChoiceMeta | undefined {
+  if (parent === undefined) {
+    return child;
+  }
+  if (child === undefined) {
+    return parent;
+  }
+  return {...parent, ...child};
+}
+
+function withPending(ask: Ask, base: ReadonlyArray<string>): Ask {
+  return (prompt, choices, input, extra) => {
+    const combined = extra === undefined || extra.length === 0 ? base : [...base, ...extra];
+    return ask(prompt, choices, input, combined.length > 0 ? combined : undefined);
+  };
 }
 
 function formatPayment(payment: Payment): string {
@@ -218,7 +290,8 @@ function expandInput(input: PlayerInput, player: IPlayer, limits: ChoiceLimits):
     }));
   }
   if (input instanceof SelectOption) {
-    return [{label: titleText(input.title), response: {type: 'option'}}];
+    const meta = extractMessageMeta(input.title);
+    return [{label: titleText(input.title), response: {type: 'option'}, ...(meta === undefined ? {} : {meta})}];
   }
   if (input instanceof SelectAmount) {
     return spread(input.min, input.max, limits.maxAmounts).map((amount) => ({
@@ -305,15 +378,18 @@ function expandOr(input: OrOptions, player: IPlayer, limits: ChoiceLimits): Arra
   const result: Array<Choice> = [];
   for (const {option, index, choices} of expanded) {
     const prefix = titleText(option.title);
+    const parentMeta = extractMessageMeta(option.title);
     const offered = (total > limits.maxChoices && choices.length > 1) ?
       [deferred('(choose)', option, player, limits)] :
       choices;
     for (const choice of offered) {
       const label = choice.label === prefix ? prefix : `${prefix} > ${choice.label}`;
+      const meta = mergeMeta(parentMeta, choice.meta);
+      const metaField = meta === undefined ? {} : {meta};
       if (choice.response !== undefined) {
-        result.push({label, response: {type: 'or', index, response: choice.response}});
+        result.push({label, response: {type: 'or', index, response: choice.response}, ...metaField});
       } else {
-        result.push({label, input: choice.input, resolve: async (ask) => ({type: 'or', index, response: await resolveChoice(choice, ask)})});
+        result.push({label, input: choice.input, ...metaField, resolve: async (ask) => ({type: 'or', index, response: await resolveChoice(choice, ask)})});
       }
     }
   }
@@ -469,7 +545,8 @@ async function pickCardsOneByOne(
     if (picked.length >= min) {
       choices.push({label: 'done', response: cardsResponse([])});
     }
-    const index = choices.length === 1 ? 0 : await ask(`${cardsLabel(picked)}: pick another`, choices, input);
+    const pending = picked.length > 0 ? picked.map((c) => c.name) : undefined;
+    const index = choices.length === 1 ? 0 : await ask(`${cardsLabel(picked)}: pick another`, choices, input, pending);
     if (index === remaining.length) {
       break;
     }
@@ -490,15 +567,20 @@ async function pickCardsOneByOne(
  */
 async function decideInitialCards(input: SelectInitialCards, player: IPlayer, ask: Ask, limits: ChoiceLimits): Promise<InputResponse> {
   const responses: Array<InputResponse> = [];
+  const pendingCards: Array<string> = [];
   let maxProjects = 10;
   for (const option of input.options) {
+    const subAsk = pendingCards.length > 0 ? withPending(ask, pendingCards) : ask;
     if (option === input.inputs.project && option instanceof SelectCard) {
       const choices = expandCards(option, option.config.min, Math.min(option.config.max, maxProjects), limits);
-      responses.push(await pick(titleText(option.title), choices, ask, option));
+      responses.push(await pick(titleText(option.title), choices, subAsk, option));
       continue;
     }
-    const response = await decide(option, player, ask, limits);
+    const response = await decide(option, player, subAsk, limits);
     responses.push(response);
+    if (response.type === 'card') {
+      pendingCards.push(...response.cards);
+    }
     if (option === input.inputs.corp && response.type === 'card') {
       const corporation = player.dealtCorporationCards.find((card) => card.name === response.cards[0]);
       if (corporation !== undefined && corporation.name !== CardName.BEGINNER_CORPORATION) {

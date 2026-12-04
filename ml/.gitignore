@@ -5,4 +5,5 @@ __pycache__/
 models/*
 !models/all-3/
 !models/mix-1/
+!models/v2-ppo-val/
 runs/

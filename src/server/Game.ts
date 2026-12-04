@@ -468,7 +468,13 @@ export class Game implements IGame, Logger {
     }
   }
 
+  /** When true, this game is an in-memory search clone and must never touch Database or GameLoader. */
+  public ephemeral: boolean = false;
+
   public save(): void {
+    if (this.ephemeral) {
+      return;
+    }
     GameLoader.getInstance().saveGame(this);
   }
 
@@ -1102,6 +1108,10 @@ export class Game implements IGame, Logger {
   }
 
   private async gotoEndGame(): Promise<void> {
+    if (this.ephemeral) {
+      this.phase = Phase.END;
+      return;
+    }
     // Log id or cloned game id
     if (this.clonedGamedId !== undefined && this.clonedGamedId.startsWith('#')) {
       const clonedGamedId = this.clonedGamedId;

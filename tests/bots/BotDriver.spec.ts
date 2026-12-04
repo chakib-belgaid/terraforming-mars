@@ -3,14 +3,18 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
-import {BotDecision, IModel, ServiceModel} from '@/server/bots/Model';
+import {DEFAULT_LOOKAHEAD, chooseWithLookahead, lookaheadFromEnvironment} from '@/server/bots/Lookahead';
+import {BotDecision, IModel, ModelScore, ServiceModel} from '@/server/bots/Model';
+import {expand} from '@/server/harness/Choices';
 import {observe} from '@/server/harness/Observation';
 import {Color} from '@/common/Color';
+import {Phase} from '@/common/Phase';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
+import {testGame} from '../TestGame';
 
 function newGame(): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
@@ -143,5 +147,63 @@ describe('BotDriver', () => {
     await new BotDriver(new ServiceModel('http://model', fakeService(10_000, [])), 0).play(game);
 
     expect(bot.pickedCorporationCard).is.not.undefined;
+  });
+
+  it('uses 1-ply lookahead to prefer higher-value deterministic outcomes without mutating the live game', async () => {
+    const [game, player] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.megaCredits = 10;
+    player.heat = 8;
+    player.takeAction();
+    const input = player.getWaitingFor();
+    expect(input).is.not.undefined;
+    const choices = expand(input!, player);
+    const passIdx = choices.findIndex((c) => c.label === 'Pass for this generation');
+    const heatIdx = choices.findIndex((c) => c.label === 'Convert 8 heat into temperature');
+    expect(passIdx).is.greaterThanOrEqual(0);
+    expect(heatIdx).is.greaterThanOrEqual(0);
+
+    // Policy slightly prefers passing, but value head rewards raising TR/temperature.
+    const model: IModel = {
+      description: 'value-guided test model',
+      async choose(): Promise<number> {
+        return passIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        if (decision.choices.length === choices.length) {
+          logits[passIdx] = 0.05;
+          logits[heatIdx] = 0.0;
+        } else {
+          logits[0] = 0;
+        }
+        const tr = decision.observation.players[0]?.terraformRating ?? 20;
+        const winLogit = (tr - 20) * 2.0;
+        return {logits, value: new Float32Array([winLogit, 0, winLogit])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+    const trBefore = player.terraformRating;
+    const tempBefore = game.getTemperature();
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input: input!, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(heatIdx);
+    // Live game must remain completely untouched by search clones.
+    expect(player.terraformRating).eq(trBefore);
+    expect(game.getTemperature()).eq(tempBefore);
+    expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '0'})).is.undefined;
+    expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1'})?.topK).eq(4);
+    expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '6'})?.topK).eq(6);
   });
 });

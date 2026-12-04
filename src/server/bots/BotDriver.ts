@@ -11,6 +11,7 @@ import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
 import {describeSpaces, observe} from '@/server/harness/Observation';
 import {DecisionContext} from '@/server/harness/Policy';
+import {LookaheadConfig, chooseWithLookahead, lookaheadFromEnvironment} from './Lookahead';
 import {BotDecision, IModel, modelFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
@@ -41,7 +42,8 @@ export class BotDriver {
   public static readonly INSTANCE = new BotDriver(
     modelFromEnvironment(),
     Number(process.env.TMBOT_DELAY_MS ?? 0),
-    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'));
+    process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'),
+    lookaheadFromEnvironment());
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
@@ -55,6 +57,7 @@ export class BotDriver {
     private readonly model: IModel | undefined,
     private readonly delayMs: number = 0,
     private readonly seatsFile: string | undefined = undefined,
+    private readonly lookahead: LookaheadConfig | undefined = undefined,
   ) {
     this.seats = new Set(this.readSeats());
   }
@@ -153,8 +156,9 @@ export class BotDriver {
     const rejected = new Set<string>();
     while (rejected.size < MAX_REJECTIONS) {
       resetTableauCardState(player);
-      const response = await decide(input, player, (prompt, choices, part) => this.ask(game, player, prompt, choices, part),
-        undefined, rejected);
+      const response = await decide(input, player, (prompt, choices, part, pendingCards) =>
+        this.ask(game, player, prompt, choices, part, pendingCards),
+      undefined, rejected);
       if (player.getWaitingFor() !== input) {
         // The game moved on while the bot was thinking (an undo, for instance).
         return true;
@@ -170,7 +174,14 @@ export class BotDriver {
     return false;
   }
 
-  private async ask(game: IGame, player: IPlayer, prompt: string, choices: ReadonlyArray<Choice>, input: PlayerInput): Promise<number> {
+  private async ask(
+    game: IGame,
+    player: IPlayer,
+    prompt: string,
+    choices: ReadonlyArray<Choice>,
+    input: PlayerInput,
+    pendingCards?: ReadonlyArray<string>,
+  ): Promise<number> {
     const decision: BotDecision = {
       gameId: game.id,
       step: this.step++,
@@ -178,22 +189,29 @@ export class BotDriver {
       phase: game.phase,
       color: player.color,
       prompt,
-      choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
+      choices: choices.map((choice) => ({
+        label: choice.label,
+        response: choice.response,
+        ...(choice.meta === undefined ? {} : {meta: choice.meta}),
+      })),
       observation: observe(game, player),
       spaces: describeSpaces(game, player, choices.map((choice) => choice.response)),
+      ...(pendingCards === undefined || pendingCards.length === 0 ? {} : {pendingCards}),
     };
     const context: DecisionContext = {game, player, input, choices};
-    const choice = await this.askModel(decision);
+    const choice = await this.askModel(decision, context);
     return choice ?? this.fallback.choose(decision, context);
   }
 
   /* The model's pick, or undefined when it cannot give a valid one. */
-  private async askModel(decision: BotDecision): Promise<number | undefined> {
+  private async askModel(decision: BotDecision, context: DecisionContext): Promise<number | undefined> {
     if (this.model === undefined) {
       return undefined;
     }
     try {
-      const choice = await this.model.choose(decision);
+      const choice = this.lookahead !== undefined ?
+        await chooseWithLookahead(this.model, decision, context, this.lookahead) :
+        await this.model.choose(decision);
       if (Number.isInteger(choice) && choice >= 0 && choice < decision.choices.length) {
         return choice;
       }

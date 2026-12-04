@@ -20,6 +20,7 @@ CARD_TYPES = (
 )
 CARD_KINDS = ("project", "corporation", "prelude", "ceo", "standardProject", "standardAction")
 VP_KINDS = ("resources", "tags", "special", "other")
+RESOURCE_TYPES = ("Animal", "Microbe", "Floater", "Science", "Fighter", "Asteroid", "Camp")
 UNITS = ("megacredits", "steel", "titanium", "plants", "energy", "heat")
 
 PAD = 0
@@ -28,6 +29,14 @@ UNKNOWN = 1
 
 def _one_hot(value: str | None, vocabulary: Sequence[str]) -> list[float]:
     return [1.0 if value == v else 0.0 for v in vocabulary]
+
+
+def _one_hot_with_other(value: str | None, vocabulary: Sequence[str]) -> list[float]:
+    if value is None:
+        return [0.0] * (len(vocabulary) + 1)
+    hits = [1.0 if value == v else 0.0 for v in vocabulary]
+    hits.append(0.0 if any(hits) else 1.0)
+    return hits
 
 
 def _bound(value: float | None, scale: float, offset: float = 0.0) -> list[float]:
@@ -46,7 +55,10 @@ def card_features(record: dict[str, Any]) -> list[float]:
         *tags,
         (record.get("victoryPoints") or 0) / 5,
         *_one_hot(record.get("victoryPointsKind"), VP_KINDS),
-        1.0 if record.get("resourceType") else 0.0,
+        float(record.get("vpPer") or 0.0),
+        *_one_hot_with_other(record.get("resourceType"), RESOURCE_TYPES),
+        1.0 if record.get("hasAction") else 0.0,
+        (record.get("cardDiscount") or 0) / 5,
         (record.get("startingMegaCredits") or 0) / 60,
         *_bound(req.get("oxygenMin"), 14), *_bound(req.get("oxygenMax"), 14),
         *_bound(req.get("temperatureMin"), 38, 30), *_bound(req.get("temperatureMax"), 38, 30),

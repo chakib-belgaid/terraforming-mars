@@ -41,8 +41,73 @@ def make_model() -> PolicyValueNet:
 def test_forward_masks_padding():
     logits, value = make_model()(to_mx(make_batch()))
     assert logits.shape == (2, 5)
-    assert value.shape == (2, 2)
+    assert value.shape == (2, 3)
     assert (np.array(logits)[:, 3:] < -1e8).all()
+
+
+def test_entity_binding_is_not_invariant_to_permutations():
+    """Verifies all four linear-pooling bugs are fixed: permuting attributes across entities changes outputs."""
+    mx.random.seed(42)
+    model = make_model()
+    base_obs = {
+        **OBSERVATION,
+        "players": [
+            {**OBSERVATION["players"][0], "tableau": [{"name": "Asteroid", "resources": 5}, {"name": "Comet", "resources": 0}]},
+            OBSERVATION["players"][1],
+        ],
+        "board": [
+            {"space": "05", "tile": "CITY", "owner": "red", "x": 1, "y": 1},
+            {"space": "12", "tile": "GREENERY", "owner": "blue", "x": 7, "y": 7},
+        ],
+        "milestones": [
+            {"name": "Mayor", "claimedBy": "red", "scores": [3, 1], "canClaim": True},
+            {"name": "Builder", "claimedBy": None, "scores": [2, 6], "canClaim": False},
+        ],
+        "awards": [
+            {"name": "Banker", "fundedBy": "red", "scores": [12, 2]},
+            {"name": "Thermalist", "fundedBy": None, "scores": [1, 15]},
+        ],
+    }
+
+    def eval_obs(obs):
+        state = StateEncoder(TABLE).encode(obs)
+        choices = ChoiceEncoder(TABLE).encode(CHOICES)
+        b = {f"state_{k}": v[None] for k, v in state.items()}
+        b.update({f"choice_{k}": v[None] for k, v in choices.items()})
+        b["choice_mask"] = np.ones((1, len(CHOICES)), dtype=np.float32)
+        b["prompt"] = np.asarray([prompt_id("Take your next action")], dtype=np.int16)
+        logits, val = model(to_mx(b))
+        return np.array(logits), np.array(val)
+
+    base_logits, base_val = eval_obs(base_obs)
+
+    # 1. Swap award scores between Banker and Thermalist
+    swapped_awards = {**base_obs, "awards": [
+        {"name": "Banker", "fundedBy": "red", "scores": [1, 15]},
+        {"name": "Thermalist", "fundedBy": None, "scores": [12, 2]},
+    ]}
+    assert not np.allclose(eval_obs(swapped_awards)[0], base_logits, atol=1e-5)
+
+    # 2. Swap milestone claimer between Mayor and Builder
+    swapped_milestones = {**base_obs, "milestones": [
+        {"name": "Mayor", "claimedBy": None, "scores": [3, 1], "canClaim": True},
+        {"name": "Builder", "claimedBy": "red", "scores": [2, 6], "canClaim": False},
+    ]}
+    assert not np.allclose(eval_obs(swapped_milestones)[0], base_logits, atol=1e-5)
+
+    # 3. Swap tableau resources between Asteroid and Comet
+    swapped_tableau = {**base_obs, "players": [
+        {**base_obs["players"][0], "tableau": [{"name": "Asteroid", "resources": 0}, {"name": "Comet", "resources": 5}]},
+        base_obs["players"][1],
+    ]}
+    assert not np.allclose(eval_obs(swapped_tableau)[0], base_logits, atol=1e-5)
+
+    # 4. Swap board coordinates between red city and blue greenery
+    swapped_board = {**base_obs, "board": [
+        {"space": "05", "tile": "CITY", "owner": "red", "x": 7, "y": 7},
+        {"space": "12", "tile": "GREENERY", "owner": "blue", "x": 1, "y": 1},
+    ]}
+    assert not np.allclose(eval_obs(swapped_board)[0], base_logits, atol=1e-5)
 
 
 def test_learns_a_fixed_choice():

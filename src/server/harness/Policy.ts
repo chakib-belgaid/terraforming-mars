@@ -16,11 +16,24 @@ export function seededRandom(seed: number): SeededRandom {
   return new SeededRandom(state / 4294967296);
 }
 
+/** Structured metadata extracted from a choice's message/context when not in `response`. */
+export type ChoiceMeta = {
+  target?: Color;
+  amount?: number;
+  card?: string;
+  award?: string;
+  milestone?: string;
+  colony?: string;
+  party?: string;
+};
+
 /** One choice as a policy sees it. */
 export type ChoiceView = {
   label: string;
   /** The engine response this choice sends, or undefined when picking it leads to follow-up decisions. */
   response: InputResponse | undefined;
+  /** Extra facts about the choice (targeted player, award/milestone/colony/party name, amount). */
+  meta?: ChoiceMeta;
 };
 
 /** A point where one player must pick one of several legal choices. */
@@ -38,6 +51,8 @@ export type Decision = {
   observation?: unknown;
   /** Facts about each space the choices name, keyed by space id. Only set with the compact observation. */
   spaces?: Record<string, unknown>;
+  /** Cards already chosen earlier in an ongoing multi-step pick (e.g. initial corp/preludes or one-by-one cards). */
+  pendingCards?: ReadonlyArray<string>;
 };
 
 /** Engine objects behind a decision, for policies that run in the same process. */

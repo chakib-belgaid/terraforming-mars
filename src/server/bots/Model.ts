@@ -10,12 +10,39 @@ const SERVICE_TIMEOUT_MS = 10_000;
 /** A decision as the bot's models see it: the harness decision, with its observation and space facts typed. */
 export type BotDecision = Decision & EncodableDecision;
 
+/** Raw policy logits and value head outputs from one model forward pass. */
+export type ModelScore = {
+  logits: Float32Array;
+  value: Float32Array;
+};
+
 /** A trained model that picks one of a decision's choices. */
 export interface IModel {
   /** Where the model runs, for log messages. */
   readonly description: string;
   /** Picks the index of one of `decision.choices`; rejects when the model cannot answer. */
   choose(decision: BotDecision): Promise<number>;
+  /** Optional raw logits and value head outputs, used by 1-ply value-head lookahead. */
+  score?(decision: BotDecision): Promise<ModelScore>;
+}
+
+function sigmoid(x: number): number {
+  const clamped = Math.max(-30, Math.min(30, x));
+  return 1 / (1 + Math.exp(-clamped));
+}
+
+/**
+ * Scalar expected outcome in (0, 1) matching `tmbot.dataset.composite_reward`:
+ * 70% win probability + 20% normalized rank + 10% smooth VP margin (falls back to win probability for 2-output models).
+ */
+export function compositeValue(value: Float32Array): number {
+  const win = sigmoid(value[0] ?? 0);
+  if (value.length < 3) {
+    return win;
+  }
+  const margin = (value[1] ?? 0) * 20;
+  const rank = sigmoid(value[2] ?? 0);
+  return 0.7 * win + 0.2 * rank + 0.1 * sigmoid(margin / 10);
 }
 
 /** A model served over HTTP by ml/tmbot/serve.py. */
@@ -73,18 +100,25 @@ export class OnnxModel implements IModel {
     return this.loaded;
   }
 
-  public async choose(decision: BotDecision): Promise<number> {
+  public async score(decision: BotDecision): Promise<ModelScore> {
     const {ort, session, cards} = await this.load();
     const feeds: Record<string, Ort.Tensor> = {};
     for (const [name, tensor] of Object.entries(encodeDecision(cards, decision))) {
       feeds[name] = new ort.Tensor(tensor.type, tensor.data, tensor.dims);
     }
-    const run = this.queue.then(() => session.run(feeds, ['logits']));
+    const run = this.queue.then(() => session.run(feeds, ['logits', 'value']));
     this.queue = run.catch(() => undefined);
-    const logits = (await run).logits.data;
-    if (!(logits instanceof Float32Array)) {
-      throw new Error('the model returned no float32 logits');
+    const out = await run;
+    const logits = out.logits.data;
+    const value = out.value.data;
+    if (!(logits instanceof Float32Array) || !(value instanceof Float32Array)) {
+      throw new Error('the model returned no float32 logits/value');
     }
+    return {logits, value};
+  }
+
+  public async choose(decision: BotDecision): Promise<number> {
+    const {logits} = await this.score(decision);
     let best = 0;
     for (let i = 1; i < decision.choices.length; i++) {
       if (logits[i] > logits[best]) {

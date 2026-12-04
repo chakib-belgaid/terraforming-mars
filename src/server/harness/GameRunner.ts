@@ -171,7 +171,7 @@ export async function runGame(
       }
       resetTableauCardState(player);
       let asked = false;
-      const response = await decide(input, player, async (prompt, choices, part) => {
+      const response = await decide(input, player, async (prompt, choices, part, pendingCards) => {
         asked = true;
         const decision: Decision = {
           gameId: game.id,
@@ -180,9 +180,14 @@ export async function runGame(
           phase: game.phase,
           color: player.color,
           prompt,
-          choices: choices.map((choice) => ({label: choice.label, response: choice.response})),
+          choices: choices.map((choice) => ({
+            label: choice.label,
+            response: choice.response,
+            ...(choice.meta === undefined ? {} : {meta: choice.meta}),
+          })),
           observation: config.observe === 'full' ? Server.getPlayerModel(player) : config.observe ? observe(game, player) : undefined,
           spaces: config.observe === true ? describeSpaces(game, player, choices.map((choice) => choice.response)) : undefined,
+          ...(pendingCards === undefined || pendingCards.length === 0 ? {} : {pendingCards}),
         };
         const choice = await policies[seat].choose(decision, {game, player, input: part, choices});
         onDecision?.(decision, choice);

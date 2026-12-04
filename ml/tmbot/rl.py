@@ -1,25 +1,19 @@
-"""Improves a model by self-play with advantage-weighted regression (AWR).
+"""Improves a model by self-play with clipped PPO (or AWR) and dense multiplayer GAE.
 
-    python -m tmbot.rl --init models/imitation-v2 --out runs/awr --iterations 5
+    python -m tmbot.rl --init models/imitation-v2 --out runs/ppo --iterations 5
 
 Each iteration:
-1. The current model plays `--games` games, sampling its moves, split across worker processes
-   and opponents (itself, the heuristic, the jittered heuristic). Every model decision is logged
-   with the model's own win estimate.
-2. The logs become shards whose `advantage` is the GAE(`--lam`) estimate: with `--lam 1`, the
-   game's win share minus that estimate; lower values credit changes in the estimate instead.
-3. The model is fine-tuned on them: moves that did better than expected get more weight.
-4. The new model plays the heuristic greedily from every seat, and the result is recorded.
-
-`--players 3,4,5` mixes table sizes: workers take the sizes in turn, and each size is evaluated
-on its own, with its metrics suffixed `_3p`, `_4p`, ... `--boards "tharsis,amazonis planitia"`
-rotates boards game by game, in self-play and in evaluation.
-
-`--backend torch` fine-tunes with PyTorch (CUDA, MPS or the CPU; needs the `torch` extra). Self-play
-and evaluation run the model with MLX either way: both backends read and write the same files.
-
-Seeds never repeat across iterations of a run, and never overlap the evaluation seeds. Give each
-run its own `--seed` base.
+1. The current model plays `--games` games, sampling its moves, split across worker processes,
+   opponents (itself, the heuristic, league checkpoints) and table sizes (scaled to balance
+   decision counts across 2p..5p). Every model decision is logged with its composite value
+   estimate and behavior policy log-probability.
+2. The logs become shards whose `advantage` is the GAE(`--lam`) estimate against the dense
+   multiplayer terminal reward (win share + normalized placement rank + smooth VP margin).
+3. The model is fine-tuned with clipped PPO (`--ppo-clip`, plus `--entropy` bonus and optional
+   `--value-replay` sliding window of previous iterations' shards for value-head stability), or
+   AWR when `--ppo-clip 0`.
+4. The new model plays the heuristic (and the starting model under `--league`) greedily from
+   every seat, and the result is recorded.
 """
 
 from __future__ import annotations
@@ -41,19 +35,40 @@ SELFPLAY_SEED = 10_000_000
 OPPONENTS = ("self", "heuristic", "heuristic:4")
 
 
+def _worker_game_counts(games: int, workers: int, players: Sequence[int]) -> list[int]:
+    """Allocates `games` across `workers`, scaling larger tables up to balance decision counts."""
+    weights = [1.0 + 0.4 * max(0, players[w % len(players)] - 2) for w in range(workers)]
+    total_w = sum(weights)
+    counts = [max(1, round(games * w / total_w)) for w in weights]
+    # Trim or pad so the total stays close to `games` while keeping every worker active when games >= workers.
+    if games < workers:
+        return [1 if w < games else 0 for w in range(workers)]
+    diff = games - sum(counts)
+    idx = 0
+    while diff != 0:
+        w = idx % workers
+        if diff > 0:
+            counts[w] += 1
+            diff -= 1
+        elif counts[w] > 1:
+            counts[w] -= 1
+            diff += 1
+        idx += 1
+    return counts
+
+
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
              draft: bool = False, boards: Sequence[str] = ("tharsis",)) -> list[Path]:
     """Plays `games` games in `workers` processes, cycling through `opponents` and table sizes `players`,
     with the games taking `boards` in turn; returns the logs."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    per_worker = -(-games // workers)
+    counts = _worker_game_counts(games, workers, players)
     processes, paths = [], []
-    for worker in range(workers):
-        count = min(per_worker, games - worker * per_worker)
+    seed = first_seed
+    for worker, count in enumerate(counts):
         if count <= 0:
-            break
-        seed = first_seed + worker * per_worker
+            continue
         # Each table size gets an equal share of workers, and its workers face different opponents.
         size = players[worker % len(players)]
         opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
@@ -66,6 +81,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
             *(["--draft"] if draft else []),
         ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
         paths.append(path)
+        seed += count
     for process in processes:
         _, errors = process.communicate()
         if process.returncode != 0:
@@ -75,12 +91,46 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
 
 def evaluate_tables(model_dir: Path, games: int, players: Sequence[int], opponent: str = "heuristic",
                     **table: Any) -> dict[str, float]:
-    """`evaluate` at each table size in `players`. With several sizes, each key ends in `_<size>p`."""
-    results = {}
-    for size in players:
-        suffix = "" if len(players) == 1 else f"_{size}p"
-        metrics = evaluate(model_dir, games, opponent=opponent, players=size, **table)
-        results.update({f"{key}{suffix}": value for key, value in metrics.items()})
+    """`evaluate` at each table size in `players` (in parallel when multiple sizes are given)."""
+    if len(players) <= 1:
+        size = players[0]
+        return evaluate(model_dir, games, opponent=opponent, players=size, **table)
+    return _evaluate_parallel(model_dir, games, [(size, opponent, f"_{size}p") for size in players], **table)
+
+
+def _evaluate_parallel(
+    model_dir: Path,
+    games: int,
+    jobs: Sequence[tuple[int, str, str]],
+    expansions: str = "corpera",
+    draft: bool = False,
+    boards: Sequence[str] = ("tharsis",),
+    seed: int | None = None,
+) -> dict[str, float]:
+    """Runs `(players, opponent, key_suffix)` evaluations concurrently on CPU workers."""
+    procs = []
+    for size, opponent, suffix in jobs:
+        cmd = [
+            sys.executable, "-m", "tmbot.play", str(model_dir),
+            "--games", str(games), "--opponent", opponent, "--expansions", expansions,
+            "--players", str(size), "--boards", ",".join(boards), "--device", "cpu", "--json",
+            *(["--seed", str(seed)] if seed is not None else []),
+            *(["--draft"] if draft else []),
+        ]
+        procs.append((suffix, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)))
+    results: dict[str, float] = {}
+    for suffix, proc in procs:
+        out, err = proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"evaluation worker failed:\n{err}")
+        # Take the last JSON line (harness may write summary lines to stdout/stderr).
+        metrics = json.loads([line for line in out.splitlines() if line.strip()][-1])
+        prefix = "vs_start_" if suffix.startswith("vs_start_") else ""
+        tail = suffix[len(prefix):]
+        for key, value in metrics.items():
+            if prefix and not key.startswith(("win_rate", "margin")):
+                continue
+            results[f"{prefix}{key}{tail}"] = value
     return results
 
 
@@ -96,11 +146,13 @@ def trainer(backend: str) -> Callable[..., dict[str, float]]:
 
 
 def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs: int, learning_rate: float,
-        beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 1.0,
-        normalize: bool = False, league: bool = False, expansions: str = "corpera", players: Sequence[int] = (2,),
-        draft: bool = False, boards: Sequence[str] = ("tharsis",), backend: str = "mlx") -> list[dict[str, float]]:
-    """Runs the loop. With `league`, earlier checkpoints of this run join the opponents, and each
-    new model is also scored head to head against the run's starting model."""
+        beta: float, temperature: float, eval_games: int, seed: int = SELFPLAY_SEED, lam: float = 0.8,
+        normalize: bool = True, league: bool = False, expansions: str = "corpera", players: Sequence[int] = (2,),
+        draft: bool = False, boards: Sequence[str] = ("tharsis",), backend: str = "mlx",
+        ppo_clip: float = 0.2, entropy_coef: float = 0.01, value_replay: int = 2,
+        batch_size: int = 256) -> list[dict[str, float]]:
+    """Runs the loop. With `league`, earlier checkpoints (plus the start anchor) join the opponents,
+    and each new model is also scored head to head against the run's starting model."""
     fine_tune = trainer(backend)
     out.mkdir(parents=True, exist_ok=True)
     history_path = out / "history.jsonl"
@@ -115,12 +167,14 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
     history.append({"iteration": 0, **baseline})
     with history_path.open("a") as f:
         f.write(json.dumps(history[-1]) + "\n")
+    recent_shards: list[Path] = []
     for iteration in range(1, iterations + 1):
         work = out / f"work-{iteration:02d}"
         opponents: list[str] = list(OPPONENTS)
         if league:
-            # The most recent earlier checkpoints, so the model keeps beating its own past styles.
-            past = sorted(out.glob("iter-*"))[:-1][-3:] or [start]
+            # Keep the start anchor plus the two most recent checkpoints to avoid rock-paper-scissors cycling.
+            all_past = sorted(out.glob("iter-*"))[:-1]
+            past = ([start] + [p for p in all_past[-2:] if p != start]) if all_past else [start]
             opponents = ["self", "heuristic", *(f"model:{p}" for p in past)]
         logs = generate(current, work / "raw", games, workers,
                         seed + iteration * 1_000_000, temperature, opponents, expansions, players, draft, boards)
@@ -129,13 +183,23 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         build(logs, shards, cards, lam=lam)
         shutil.copy(current / "cards.json", shards / "cards.json")
         nxt = out / f"iter-{iteration:02d}"
-        fine_tune(shards, nxt, epochs=epochs, learning_rate=learning_rate, init=current, awr_beta=beta,
-                  validation=0.05, normalize_advantages=normalize)
-        metrics = evaluate_tables(nxt, eval_games, players, **table)
+        replay_dirs = recent_shards[-value_replay:] if value_replay > 0 else []
+        fine_tune(
+            shards, nxt, epochs=epochs, batch_size=batch_size, learning_rate=learning_rate, init=current,
+            awr_beta=None if ppo_clip > 0 else beta,
+            ppo_clip=ppo_clip if ppo_clip > 0 else None,
+            entropy_coef=entropy_coef,
+            validation=0.05, normalize_advantages=normalize,
+            value_only_dirs=replay_dirs,
+        )
+        recent_shards.append(shards)
+        jobs = [(size, "heuristic", "" if len(players) == 1 else f"_{size}p") for size in players]
         if league:
-            versus_start = evaluate_tables(nxt, eval_games, players, opponent=f"model:{start}", **table)
-            metrics.update({f"vs_start_{key}": value for key, value in versus_start.items()
-                            if key.startswith(("win_rate", "margin"))})
+            jobs.extend(
+                (size, f"model:{start}", "vs_start_" + ("" if len(players) == 1 else f"_{size}p"))
+                for size in players
+            )
+        metrics = _evaluate_parallel(nxt, eval_games, jobs, **table)
         print(f"iteration {iteration}: {metrics}", flush=True)
         history.append({"iteration": iteration, **metrics})
         with history_path.open("a") as f:
@@ -153,15 +217,19 @@ def main() -> None:
     parser.add_argument("--games", type=int, default=1800, help="self-play games per iteration")
     parser.add_argument("--workers", type=int, default=9)
     parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--beta", type=float, default=0.5, help="AWR temperature: lower trusts advantages more")
+    parser.add_argument("--beta", type=float, default=1.0, help="AWR temperature when --ppo-clip 0")
+    parser.add_argument("--ppo-clip", type=float, default=0.2, help="PPO clip epsilon (0 to use AWR instead)")
+    parser.add_argument("--entropy", type=float, default=0.01, help="policy entropy bonus coefficient")
+    parser.add_argument("--value-replay", type=int, default=2, help="prior iterations used for value-head replay")
     parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature while playing")
     parser.add_argument("--eval-games", type=int, default=100, help="evaluation seeds, each played from both seats")
     parser.add_argument("--seed", type=int, default=SELFPLAY_SEED,
                         help="seed base for self-play; give each run its own, e.g. 20000000 for a second run")
-    parser.add_argument("--lam", type=float, default=1.0,
+    parser.add_argument("--lam", type=float, default=0.8,
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
-    parser.add_argument("--normalize", action="store_true", help="scale advantages to unit standard deviation")
+    parser.add_argument("--normalize", action="store_true", help="normalize advantages per table size")
     parser.add_argument("--expansions", default="corpera",
                         help='expansions for self-play and evaluation; one ending in "?" is on in about half the games')
     parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),
@@ -175,7 +243,8 @@ def main() -> None:
     args = parser.parse_args()
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
         args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions,
-        args.players, args.draft, args.boards, args.backend)
+        args.players, args.draft, args.boards, args.backend, args.ppo_clip, args.entropy, args.value_replay,
+        args.batch_size)
 
 
 if __name__ == "__main__":

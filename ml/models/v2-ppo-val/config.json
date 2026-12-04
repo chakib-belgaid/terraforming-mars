@@ -1,0 +1,9 @@
+{
+ "n_cards": 1001,
+ "card_features": 88,
+ "dim": 128,
+ "hidden": 256,
+ "n_heads": 4,
+ "n_state_layers": 2,
+ "n_choice_layers": 2
+}

@@ -1,11 +1,12 @@
 import * as fs from 'fs';
 import {ALL_MODULE_MANIFESTS} from '@/server/cards/AllManifests';
 import {CardManifest} from '@/server/cards/ModuleManifest';
-import {ICard} from '@/server/cards/ICard';
+import {ICard, isIActionCard} from '@/server/cards/ICard';
 import {Behavior} from '@/server/behavior/Behavior';
 import {Countable} from '@/server/behavior/Countable';
 import {isICorporationCard} from '@/server/cards/corporation/ICorporationCard';
 import {Units} from '@/common/Units';
+import {asArray} from '@/common/utils/utils';
 
 /** Static facts about one card, as features for learning. Countables that depend on the game count as 1. */
 export type CardRecord = {
@@ -19,8 +20,14 @@ export type CardRecord = {
   victoryPoints: number | undefined;
   /** How victory points vary: 'resources', 'tags', 'special', 'other', or undefined for fixed or none. */
   victoryPointsKind: string | undefined;
+  /** Inverse of the VP divisor (`1 / per`) for dynamic VP cards, or 0. */
+  vpPer: number;
   resourceType: string | undefined;
   startingMegaCredits: number | undefined;
+  /** True when the card has a repeatable blue action. */
+  hasAction: boolean;
+  /** Largest static M€ discount this card grants on project cards, or 0. */
+  cardDiscount: number;
   requirements: {
     oxygenMin?: number, oxygenMax?: number,
     temperatureMin?: number, temperatureMax?: number,
@@ -81,11 +88,15 @@ function record(card: ICard, module: string, kind: CardRecord['kind']): CardReco
   const behavior: Behavior = card.behavior ?? {};
   const vp = card.victoryPoints;
   let victoryPointsKind: string | undefined;
+  let vpPer = 0;
   if (vp === 'special') {
     victoryPointsKind = 'special';
   } else if (typeof vp === 'object') {
     victoryPointsKind = vp.resourcesHere !== undefined ? 'resources' : vp.tag !== undefined ? 'tags' : 'other';
+    vpPer = 1 / (vp.per ?? 1);
   }
+  const discounts = card.cardDiscount === undefined ? [] : asArray(card.cardDiscount);
+  const cardDiscount = discounts.reduce((best, d) => Math.max(best, d.amount), 0);
   const draw = behavior.drawCard;
   return {
     name: card.name,
@@ -96,8 +107,11 @@ function record(card: ICard, module: string, kind: CardRecord['kind']): CardReco
     tags: [...card.tags],
     victoryPoints: typeof vp === 'number' ? vp : undefined,
     victoryPointsKind,
+    vpPer,
     resourceType: card.resourceType,
     startingMegaCredits: isICorporationCard(card) ? card.startingMegaCredits : undefined,
+    hasAction: isIActionCard(card),
+    cardDiscount,
     requirements: requirements(card),
     production: units(behavior.production),
     stock: units(behavior.stock),

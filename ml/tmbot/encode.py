@@ -1,7 +1,9 @@
 """Encoders that turn harness observations and choices into fixed-shape numpy arrays.
 
-States encode to fixed shapes. Choices encode to one row each, so a decision with n choices
-gives arrays with n rows; batching pads them (see `tmbot.dataset`).
+States encode to fixed shapes with rich per-entity features (players, milestones, awards, colonies,
+Turmoil parties, board tiles with board-agnostic coordinates, and pending multi-step card picks).
+Choices encode to one row each with lossless disambiguation of parties, colonies, resources,
+multi-amount distributions, targeted players, and live milestone/award context.
 """
 
 from __future__ import annotations
@@ -17,18 +19,29 @@ from tmbot.cards import TAGS, UNITS, CardTable
 MAX_PLAYERS = 5
 MAX_HAND = 40
 MAX_PRELUDES = 4
+MAX_PENDING = 12
 MAX_TABLEAU = 80
 MAX_SPACES = 160
 MAX_MILESTONES = 8
+MAX_COLONIES = 8
 MAX_CHOICE_CARDS = 4
-KIND_BUCKETS = 4096
+MAX_AMOUNTS = 6
+KIND_BUCKETS = 512
 NAME_BUCKETS = 256
 
+EXPANSIONS = ("corpera", "prelude", "prelude2", "venus", "colonies", "turmoil", "promo", "draft")
 PHASES = (
     "initial_drafting", "preludes", "ceos", "research", "drafting", "action", "production",
     "solar", "intergeneration", "end",
 )
 PARTIES = ("Mars First", "Scientists", "Unity", "Kelvinists", "Reds", "Greens")
+COLONIES = (
+    "Callisto", "Ceres", "Enceladus", "Europa", "Ganymede", "Io", "Luna", "Miranda", "Pluto", "Titan", "Triton",
+    "Iapetus", "Mercury", "Hygiea", "Titania", "Venus", "Leavitt", "Pallas", "Deimos", "Terra", "Kuiper",
+    "Leavitt II", "Iapetus II",
+)
+COLONY_TOKENS = len(COLONIES) + 2  # 0 pad, 1..len(COLONIES) known, len(COLONIES)+1 other
+
 INPUT_TYPES = (
     "and", "or", "amount", "card", "delegate", "payment", "projectCard", "initialCards", "option", "party",
     "player", "space", "colony", "productionToLose", "aresGlobalParameters", "globalEvent", "policy",
@@ -45,6 +58,16 @@ TILE_NONE, TILE_GREENERY, TILE_OCEAN, TILE_CITY, TILE_OTHER = range(5)
 def bucket(text: str, buckets: int) -> int:
     """Hashes `text` to a stable id in [1, buckets). Id 0 is kept for padding."""
     return 1 + zlib.crc32(text.encode()) % (buckets - 1)
+
+
+def colony_id(name: str | None) -> int:
+    """Maps a colony name to an id in [0, COLONY_TOKENS): 0 pad, 1..N known, N+1 unknown."""
+    if not name:
+        return 0
+    try:
+        return COLONIES.index(name) + 1
+    except ValueError:
+        return len(COLONIES) + 1
 
 
 def space_index(space_id: str) -> int:
@@ -72,11 +95,25 @@ def _one_hot(value: str | None, vocabulary: Sequence[str]) -> list[float]:
     return [1.0 if value == v else 0.0 for v in vocabulary]
 
 
-GLOBAL_FEATURES = 7 + len(PHASES) + len(PARTIES) + 1
-PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 6
+def _lead(scores: Sequence[float]) -> float:
+    if not scores:
+        return 0.0
+    mine = float(scores[0])
+    best_other = max((float(s) for s in scores[1:]), default=0.0)
+    return mine - best_other
 
 
-def _player_features(player: Mapping[str, Any]) -> list[float]:
+GLOBAL_FEATURES = (
+    7 + 7 + len(EXPANSIONS) + len(PHASES) + (len(PARTIES) + 1) + (len(PARTIES) + 1) + (MAX_PLAYERS + 2)
+)
+PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 7
+MILESTONE_FEATURES = MAX_PLAYERS + 3
+AWARD_FEATURES = MAX_PLAYERS + 3
+COLONY_FEATURES = MAX_PLAYERS + 4
+PARTY_FEATURES = 9
+
+
+def _player_features(player: Mapping[str, Any], is_first: bool) -> list[float]:
     stock = player["stock"]
     production = player["production"]
     return [
@@ -92,6 +129,7 @@ def _player_features(player: Mapping[str, Any]) -> list[float]:
         player["colonies"] / 5,
         player["fleetSize"] / 3,
         len(player["tableau"]) / 40,
+        1.0 if is_first else 0.0,
         1.0,
     ]
 
@@ -108,13 +146,34 @@ class StateEncoder:
             ids[i] = self.cards.id(name)
         return ids
 
-    def encode(self, obs: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    def encode(self, obs: Mapping[str, Any], pending_cards: Sequence[str] | None = None) -> dict[str, np.ndarray]:
         players = obs["players"][:MAX_PLAYERS]
         seat_of = {p["color"]: i for i, p in enumerate(players)}
+        first_player = obs.get("firstPlayer")
+        turmoil = obs.get("turmoil")
 
         def owner(color: str | None) -> int:
             """0 for nobody, 1 for the observer, 2 and up for opponents in seat order."""
             return 0 if color is None else seat_of.get(color, MAX_PLAYERS - 1) + 1
+
+        chairman_vec = [0.0] * (MAX_PLAYERS + 2)
+        if turmoil is None or turmoil.get("chairman") is None:
+            chairman_vec[0] = 1.0
+        elif turmoil["chairman"] == "NEUTRAL":
+            chairman_vec[MAX_PLAYERS + 1] = 1.0
+        else:
+            chairman_vec[owner(turmoil["chairman"])] = 1.0
+
+        expansions = set(obs.get("expansions") or ())
+        dominant_party = turmoil.get("dominantParty") if turmoil else None
+        ruling_party = obs.get("rulingParty")
+        claimed_count = obs.get("milestoneClaimedCount")
+        if claimed_count is None:
+            claimed_count = sum(1 for m in obs["milestones"] if m.get("claimedBy") is not None)
+        funded_count = obs.get("awardFundedCount")
+        if funded_count is None:
+            funded_count = sum(1 for a in obs["awards"] if a.get("fundedBy") is not None)
+        funding_cost = obs.get("awardFundingCost", 0)
 
         globals_ = np.asarray([
             obs["generation"] / 20,
@@ -124,41 +183,115 @@ class StateEncoder:
             obs["venus"] / 30,
             obs["deckSize"] / 200,
             len(obs["players"]) / MAX_PLAYERS,
+            (obs.get("actionsTaken") or 0) / 2,
+            1.0 if (first_player is not None and players and players[0]["color"] == first_player) else 0.0,
+            claimed_count / 3,
+            funded_count / 3,
+            funding_cost / 20,
+            (turmoil["influence"] / 5) if turmoil else 0.0,
+            1.0 if (turmoil and turmoil.get("lobbyAvailable")) else 0.0,
+            *(1.0 if exp in expansions else 0.0 for exp in EXPANSIONS),
             *_one_hot(obs["phase"], PHASES),
-            *_one_hot(obs.get("rulingParty"), PARTIES),
-            1.0 if obs.get("rulingParty") is None else 0.0,
+            *_one_hot(ruling_party, PARTIES),
+            1.0 if ruling_party is None else 0.0,
+            *_one_hot(dominant_party, PARTIES),
+            1.0 if dominant_party is None else 0.0,
+            *chairman_vec,
         ], dtype=np.float32)
 
         player_features = np.zeros((MAX_PLAYERS, PLAYER_FEATURES), dtype=np.float32)
         tableau = np.zeros((MAX_PLAYERS, MAX_TABLEAU), dtype=np.int16)
         tableau_resources = np.zeros((MAX_PLAYERS, MAX_TABLEAU), dtype=np.float32)
+        tableau_tapped = np.zeros((MAX_PLAYERS, MAX_TABLEAU), dtype=np.float32)
         for i, player in enumerate(players):
-            player_features[i] = _player_features(player)
+            player_features[i] = _player_features(player, first_player is not None and player["color"] == first_player)
             for j, card in enumerate(player["tableau"][:MAX_TABLEAU]):
                 tableau[i, j] = self.cards.id(card["name"])
                 tableau_resources[i, j] = card["resources"] / 5
+                tableau_tapped[i, j] = 1.0 if card.get("tapped") else 0.0
 
         board_tile = np.zeros(MAX_SPACES, dtype=np.int8)
         board_owner = np.zeros(MAX_SPACES, dtype=np.int8)
+        board_coords = np.zeros((MAX_SPACES, 2), dtype=np.float32)
         for tile in obs["board"]:
             index = space_index(tile["space"])
             board_tile[index] = tile_class(tile["tile"])
             board_owner[index] = owner(tile.get("owner"))
+            if tile.get("x") is not None and tile.get("y") is not None:
+                board_coords[index, 0] = (tile["x"] - 4) / 4
+                board_coords[index, 1] = (tile["y"] - 4) / 4
 
         milestones = np.zeros(MAX_MILESTONES, dtype=np.int16)
         milestone_owner = np.zeros(MAX_MILESTONES, dtype=np.int8)
+        milestone_features = np.zeros((MAX_MILESTONES, MILESTONE_FEATURES), dtype=np.float32)
         for i, milestone in enumerate(obs["milestones"][:MAX_MILESTONES]):
             milestones[i] = bucket(milestone["name"], NAME_BUCKETS)
             milestone_owner[i] = owner(milestone.get("claimedBy"))
+            scores = milestone.get("scores") or []
+            if scores:
+                clipped = scores[:MAX_PLAYERS]
+                milestone_features[i, :len(clipped)] = np.asarray(clipped, dtype=np.float32) / 20
+                milestone_features[i, MAX_PLAYERS] = np.float32(_lead(clipped)) / np.float32(20)
+            milestone_features[i, MAX_PLAYERS + 1] = 1.0 if milestone.get("canClaim") else 0.0
+            milestone_features[i, MAX_PLAYERS + 2] = 1.0 if milestone.get("claimedBy") is not None else 0.0
 
         awards = np.zeros(MAX_MILESTONES, dtype=np.int16)
         award_owner = np.zeros(MAX_MILESTONES, dtype=np.int8)
-        award_scores = np.zeros((MAX_MILESTONES, MAX_PLAYERS), dtype=np.float32)
+        award_features = np.zeros((MAX_MILESTONES, AWARD_FEATURES), dtype=np.float32)
         for i, award in enumerate(obs["awards"][:MAX_MILESTONES]):
             awards[i] = bucket(award["name"], NAME_BUCKETS)
             award_owner[i] = owner(award.get("fundedBy"))
             scores = award["scores"][:MAX_PLAYERS]
-            award_scores[i, :len(scores)] = np.asarray(scores, dtype=np.float32) / 20
+            if scores:
+                award_features[i, :len(scores)] = np.asarray(scores, dtype=np.float32) / 20
+                lead = _lead(scores)
+                award_features[i, MAX_PLAYERS] = np.float32(lead) / np.float32(20)
+                award_features[i, MAX_PLAYERS + 1] = 1.0 if lead >= 0 else 0.0
+            award_features[i, MAX_PLAYERS + 2] = 1.0 if award.get("fundedBy") is not None else 0.0
+
+        colonies = np.zeros(MAX_COLONIES, dtype=np.int16)
+        colony_features = np.zeros((MAX_COLONIES, COLONY_FEATURES), dtype=np.float32)
+        for i, colony in enumerate((obs.get("colonies") or [])[:MAX_COLONIES]):
+            colonies[i] = colony_id(colony["name"])
+            owners = colony.get("owners") or []
+            colony_features[i, 0] = np.float32(colony["track"]) / np.float32(6)
+            colony_features[i, 1] = 1.0 if colony.get("traded") else 0.0
+            counts = [0] * MAX_PLAYERS
+            for color in owners:
+                seat = seat_of.get(color)
+                if seat is not None and seat < MAX_PLAYERS:
+                    counts[seat] += 1
+            for seat in range(MAX_PLAYERS):
+                colony_features[i, 2 + seat] = np.float32(counts[seat]) / np.float32(3)
+            colony_features[i, 2 + MAX_PLAYERS] = np.float32(len(owners)) / np.float32(3)
+            colony_features[i, 3 + MAX_PLAYERS] = 1.0 if (len(owners) < 3 and counts[0] == 0) else 0.0
+
+        parties = np.zeros((len(PARTIES), PARTY_FEATURES), dtype=np.float32)
+        if turmoil is not None:
+            party_by_name = {p["name"]: p for p in turmoil.get("parties") or []}
+            for i, name in enumerate(PARTIES):
+                info = party_by_name.get(name)
+                if info is None:
+                    continue
+                delegates = info.get("delegates") or []
+                mine = float(delegates[0]) if delegates else 0.0
+                max_opp = max((float(d) for d in delegates[1:]), default=0.0)
+                neutral = float(info.get("neutralDelegates") or 0)
+                total = sum(float(d) for d in delegates) + neutral
+                leader = info.get("leader")
+                leader_me = 1.0 if (leader is not None and players and leader == players[0]["color"]) else 0.0
+                leader_opp = 1.0 if (leader is not None and leader != "NEUTRAL" and not leader_me) else 0.0
+                parties[i] = [
+                    1.0,
+                    1.0 if ruling_party == name else 0.0,
+                    1.0 if dominant_party == name else 0.0,
+                    leader_me,
+                    leader_opp,
+                    mine / 5,
+                    max_opp / 5,
+                    neutral / 5,
+                    total / 10,
+                ]
 
         return {
             "globals": globals_,
@@ -166,40 +299,61 @@ class StateEncoder:
             "player_mask": (np.arange(MAX_PLAYERS) < len(players)).astype(np.float32),
             "hand": self._ids(obs["hand"], MAX_HAND),
             "preludes": self._ids(obs["preludes"], MAX_PRELUDES),
+            "pending": self._ids(pending_cards or (), MAX_PENDING),
             "tableau": tableau,
             "tableau_resources": tableau_resources,
+            "tableau_tapped": tableau_tapped,
             "board_tile": board_tile,
             "board_owner": board_owner,
+            "board_coords": board_coords,
             "milestones": milestones,
             "milestone_owner": milestone_owner,
+            "milestone_features": milestone_features,
             "awards": awards,
             "award_owner": award_owner,
-            "award_scores": award_scores,
+            "award_features": award_features,
+            "colonies": colonies,
+            "colony_features": colony_features,
+            "parties": parties,
         }
 
 
 SPACE_TYPES = ("land", "ocean", "colony", "cove")
 SPACE_BONUSES = ("TITANIUM", "STEEL", "PLANT", "DRAW_CARD", "HEAT", "OCEAN")
-ADJACENCY = ("ocean", "greenery", "city", "otherTile", "mine", "opponents", "emptyLand")
+ADJACENCY = (
+    "ocean", "greenery", "city", "otherTile", "mine", "opponents", "emptyLand",
+    "myGreenery", "oppGreenery", "myCity", "oppCity",
+)
 
 # Layout of a choice's numeric row, in order.
 _PAYMENT = 0
 _SCALARS = _PAYMENT + len(PAYMENT_KEYS)  # amount, cards named, deferred, nesting
-_TYPE = _SCALARS + 4
+_AMOUNTS = _SCALARS + 4  # up to 6 individual SelectAmount slots (disambiguates distributions & Stormcraft)
+_TYPE = _AMOUNTS + MAX_AMOUNTS
 _UNITS = _TYPE + len(INPUT_TYPES)
 _TARGET = _UNITS + len(UNITS)  # seat of a targeted player relative to the decider, then neutral
-_SPACE_TYPE = _TARGET + MAX_PLAYERS + 1
+_SPACE_COORDS = _TARGET + MAX_PLAYERS + 1  # has_space, norm_x, norm_y
+_SPACE_TYPE = _SPACE_COORDS + 3
 _SPACE_BONUS = _SPACE_TYPE + len(SPACE_TYPES) + 1
 _ADJACENCY = _SPACE_BONUS + len(SPACE_BONUSES) + 1
-CHOICE_FEATURES = _ADJACENCY + len(ADJACENCY)
+_PARTY = _ADJACENCY + len(ADJACENCY)  # 6 party one-hot + 5 live party stats
+_COLONY = _PARTY + len(PARTIES) + 5  # has_colony, track/6, traded, my_colonies/3, opp_colonies/3
+_MA_CONTEXT = _COLONY + 5  # is_claim_milestone, is_fund_award, my_score/20, my_lead/20, is_leading, cost/20
+CHOICE_FEATURES = _MA_CONTEXT + 6
 
 
 def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
-    """What choice encoding needs from a decision besides the choices: seat order and space facts."""
+    """What choice encoding needs from a decision besides the choices."""
     observation = decision.get("observation") or {}
     return {
         "colors": [p["color"] for p in observation.get("players", [])],
         "spaces": decision.get("spaces") or {},
+        "milestones": observation.get("milestones") or [],
+        "awards": observation.get("awards") or [],
+        "awardFundingCost": observation.get("awardFundingCost", 0),
+        "colonies": observation.get("colonies") or [],
+        "turmoil": observation.get("turmoil"),
+        "rulingParty": observation.get("rulingParty"),
     }
 
 
@@ -227,13 +381,29 @@ def _walk(response: Any) -> list[Mapping[str, Any]]:
 def choice_skeleton(label: str, response: Mapping[str, Any] | None) -> str:
     """Describes what kind of move a choice is, without the card, space or amount it names.
 
-    "Play project card > Comet [megacredits:21]" becomes "Play project card|projectCard", and
-    "Pass for this generation" stays itself.
+    "Play project card > Comet [megacredits:21]" becomes "Play project card|projectCard",
+    "Trade with a colony tile > Pay ${0} energy + colony Ganymede" keeps "Pay ${#} energy+colony",
+    and "Pass for this generation" stays itself.
     """
     parts = label.split(" > ")
     leaf = _leaf(response)
     leaf_type = "deferred" if leaf is None else str(leaf.get("type"))
-    tail = parts[-1] if leaf_type == "option" else leaf_type
+    if leaf_type == "option":
+        tail = parts[-1]
+    elif leaf_type == "and" and isinstance(leaf.get("responses"), list):
+        sub_labels = parts[-1].split(" + ")
+        sub_resps = leaf["responses"]
+        if len(sub_labels) == len(sub_resps):
+            sub_parts = []
+            for sub_label, sub_resp in zip(sub_labels, sub_resps):
+                sub_leaf = _leaf(sub_resp) if isinstance(sub_resp, Mapping) else None
+                sub_type = "deferred" if sub_leaf is None else str(sub_leaf.get("type"))
+                sub_parts.append(sub_label if sub_type == "option" else sub_type)
+            tail = "+".join(sub_parts)
+        else:
+            tail = leaf_type
+    else:
+        tail = leaf_type
     return re.sub(r"\d+", "#", "|".join([*parts[:-1], tail]))
 
 
@@ -244,22 +414,43 @@ class ChoiceEncoder:
         self.cards = cards
 
     def encode(self, choices: Sequence[Mapping[str, Any]], context: Mapping[str, Any] | None = None) -> dict[str, np.ndarray]:
-        """Encodes `choices`; `context` (see `decision_context`) adds targeted players and space facts."""
-        colors = list((context or {}).get("colors", []))
-        spaces = (context or {}).get("spaces", {})
+        """Encodes `choices`; `context` (see `decision_context`) adds targets, space, colony, party and MA facts."""
+        ctx = context or {}
+        colors = list(ctx.get("colors", []))
+        spaces = ctx.get("spaces", {})
+        milestones_by_name = {m["name"]: m for m in ctx.get("milestones") or []}
+        awards_by_name = {a["name"]: a for a in ctx.get("awards") or []}
+        colonies_by_name = {c["name"]: c for c in ctx.get("colonies") or []}
+        turmoil = ctx.get("turmoil")
+        ruling_party = ctx.get("rulingParty")
+        dominant_party = turmoil.get("dominantParty") if turmoil else None
+        parties_by_name = {p["name"]: p for p in (turmoil.get("parties") or [])} if turmoil else {}
+        funding_cost = float(ctx.get("awardFundingCost") or 0)
+
         n = len(choices)
         kind = np.zeros(n, dtype=np.int16)
         cards = np.zeros((n, MAX_CHOICE_CARDS), dtype=np.int16)
-        space = np.zeros(n, dtype=np.int16)
+        colony = np.zeros(n, dtype=np.int16)
+        entity_name = np.zeros(n, dtype=np.int16)
         numeric = np.zeros((n, CHOICE_FEATURES), dtype=np.float32)
+
         for i, choice in enumerate(choices):
+            label = choice["label"]
             response = choice.get("response")
-            kind[i] = bucket(choice_skeleton(choice["label"], response), KIND_BUCKETS)
+            meta = choice.get("meta") or {}
+            kind[i] = bucket(choice_skeleton(label, response), KIND_BUCKETS)
             names: list[str] = []
             row = numeric[i]
             leaf = _leaf(response)
             leaf_type = "deferred" if leaf is None else leaf.get("type")
-            for part in _walk(response):
+            walked = _walk(response)
+            amount_slot = 0
+            has_walk_amount = False
+            has_space = False
+            party_name: str | None = meta.get("party")
+            colony_name: str | None = meta.get("colony")
+
+            for part in walked:
                 kind_of = part.get("type")
                 if kind_of == "projectCard":
                     names.append(part["card"])
@@ -269,38 +460,152 @@ class ChoiceEncoder:
                     for j, key in enumerate(PAYMENT_KEYS):
                         row[j] += part["payment"].get(key, 0) / 20
                 if kind_of in ("amount", "deltaProject"):
-                    row[len(PAYMENT_KEYS)] += part["amount"] / 20
-                if kind_of == "space" and space[i] == 0:
-                    space[i] = space_index(part["spaceId"])
+                    val = part["amount"] / 20
+                    row[_SCALARS] += val
+                    has_walk_amount = True
+                    if amount_slot < MAX_AMOUNTS:
+                        row[_AMOUNTS + amount_slot] = val
+                        amount_slot += 1
+                if kind_of == "space" and not has_space:
+                    has_space = True
                     self._space_facts(row, spaces.get(part["spaceId"]))
                 if kind_of in ("resources", "productionToLose"):
                     for j, unit in enumerate(UNITS):
                         row[_UNITS + j] += part["units"][unit] / 5
+                if kind_of == "resource":
+                    res = part.get("resource")
+                    if res in UNITS:
+                        row[_UNITS + UNITS.index(res)] += 1.0
                 if kind_of in ("player", "delegate"):
-                    target = part["player"]
-                    seat = MAX_PLAYERS if target == "NEUTRAL" else colors.index(target) if target in colors else None
-                    if seat is not None:
-                        row[_TARGET + min(seat, MAX_PLAYERS)] = 1.0
+                    self._set_target(row, part["player"], colors)
+                if kind_of == "party" and party_name is None:
+                    party_name = part.get("partyName")
+                if kind_of == "colony" and colony_name is None:
+                    colony_name = part.get("colonyName")
+                if kind_of == "globalEvent" and entity_name[i] == 0:
+                    ev = part.get("globalEventName")
+                    if ev:
+                        entity_name[i] = bucket(ev, NAME_BUCKETS)
+
+            if meta.get("card"):
+                names.append(meta["card"])
+            if meta.get("target"):
+                self._set_target(row, meta["target"], colors)
+            if meta.get("amount") is not None and not has_walk_amount:
+                row[_SCALARS] = meta["amount"] / 20
+
+            if party_name is not None:
+                self._party_facts(row, party_name, ruling_party, dominant_party, parties_by_name)
+            if colony_name is not None:
+                colony[i] = colony_id(colony_name)
+                self._colony_facts(row, colony_name, colonies_by_name, colors)
+
+            # Live milestone/award context for "Claim a milestone > X" and "Fund an award (...) > X".
+            parts = label.split(" > ")
+            ma_tail = parts[-1]
+            if meta.get("milestone") or (len(parts) >= 2 and parts[0] == "Claim a milestone"):
+                m_name = meta.get("milestone") or ma_tail
+                entity_name[i] = bucket(m_name, NAME_BUCKETS)
+                m_info = milestones_by_name.get(m_name)
+                row[_MA_CONTEXT] = 1.0
+                if m_info is not None:
+                    scores = m_info.get("scores") or []
+                    if scores:
+                        lead = _lead(scores)
+                        row[_MA_CONTEXT + 2] = np.float32(scores[0]) / np.float32(20)
+                        row[_MA_CONTEXT + 3] = np.float32(lead) / np.float32(20)
+                        row[_MA_CONTEXT + 4] = 1.0 if lead >= 0 else 0.0
+                row[_MA_CONTEXT + 5] = np.float32(8) / np.float32(20)
+            elif meta.get("award") or (len(parts) >= 2 and parts[0].startswith("Fund an award")):
+                a_name = meta.get("award") or ma_tail
+                entity_name[i] = bucket(a_name, NAME_BUCKETS)
+                a_info = awards_by_name.get(a_name)
+                row[_MA_CONTEXT + 1] = 1.0
+                if a_info is not None:
+                    scores = a_info.get("scores") or []
+                    if scores:
+                        lead = _lead(scores)
+                        row[_MA_CONTEXT + 2] = np.float32(scores[0]) / np.float32(20)
+                        row[_MA_CONTEXT + 3] = np.float32(lead) / np.float32(20)
+                        row[_MA_CONTEXT + 4] = 1.0 if lead >= 0 else 0.0
+                cost = float(meta["amount"]) if meta.get("amount") is not None else funding_cost
+                row[_MA_CONTEXT + 5] = np.float32(cost) / np.float32(20)
+
             for j, name in enumerate(names[:MAX_CHOICE_CARDS]):
                 cards[i, j] = self.cards.id(name)
             row[_SCALARS + 1] = len(names) / 10
             row[_SCALARS + 2] = 1.0 if response is None else 0.0
-            row[_SCALARS + 3] = len(_walk(response)) / 10
+            row[_SCALARS + 3] = len(walked) / 10
             if leaf_type in INPUT_TYPES:
                 row[_TYPE + INPUT_TYPES.index(leaf_type)] = 1.0
-        return {"kind": kind, "cards": cards, "space": space, "numeric": numeric}
+
+        return {"kind": kind, "cards": cards, "colony": colony, "entity_name": entity_name, "numeric": numeric}
+
+    @staticmethod
+    def _set_target(row: np.ndarray, target: str, colors: Sequence[str]) -> None:
+        seat = MAX_PLAYERS if target == "NEUTRAL" else colors.index(target) if target in colors else None
+        if seat is not None:
+            row[_TARGET + min(seat, MAX_PLAYERS)] = 1.0
 
     @staticmethod
     def _space_facts(row: np.ndarray, facts: Mapping[str, Any] | None) -> None:
+        row[_SPACE_COORDS] = 1.0
         if facts is None:
             return
+        if facts.get("x") is not None and facts.get("y") is not None:
+            row[_SPACE_COORDS + 1] = (facts["x"] - 4) / 4
+            row[_SPACE_COORDS + 2] = (facts["y"] - 4) / 4
         kind = facts["type"]
         row[_SPACE_TYPE + (SPACE_TYPES.index(kind) if kind in SPACE_TYPES else len(SPACE_TYPES))] = 1.0
         for bonus in facts["bonus"]:
             j = SPACE_BONUSES.index(bonus) if bonus in SPACE_BONUSES else len(SPACE_BONUSES)
             row[_SPACE_BONUS + j] += 0.5
+        adj = facts["adjacent"]
         for j, key in enumerate(ADJACENCY):
-            row[_ADJACENCY + j] = facts["adjacent"][key] / 6
+            row[_ADJACENCY + j] = adj.get(key, 0) / 6
+
+    @staticmethod
+    def _party_facts(
+        row: np.ndarray,
+        party_name: str,
+        ruling_party: str | None,
+        dominant_party: str | None,
+        parties_by_name: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        if party_name in PARTIES:
+            row[_PARTY + PARTIES.index(party_name)] = 1.0
+        base = _PARTY + len(PARTIES)
+        row[base] = 1.0 if ruling_party == party_name else 0.0
+        row[base + 1] = 1.0 if dominant_party == party_name else 0.0
+        info = parties_by_name.get(party_name)
+        if info is not None:
+            delegates = info.get("delegates") or []
+            mine = float(delegates[0]) if delegates else 0.0
+            max_opp = max((float(d) for d in delegates[1:]), default=0.0)
+            total = sum(float(d) for d in delegates) + float(info.get("neutralDelegates") or 0)
+            row[base + 2] = mine / 5
+            row[base + 3] = max_opp / 5
+            row[base + 4] = total / 10
+
+    @staticmethod
+    def _colony_facts(
+        row: np.ndarray,
+        colony_name: str,
+        colonies_by_name: Mapping[str, Mapping[str, Any]],
+        colors: Sequence[str],
+    ) -> None:
+        row[_COLONY] = 1.0
+        info = colonies_by_name.get(colony_name)
+        if info is None:
+            return
+        row[_COLONY + 1] = np.float32(info["track"]) / np.float32(6)
+        row[_COLONY + 2] = 1.0 if info.get("traded") else 0.0
+        owners = info.get("owners") or []
+        my_color = colors[0] if colors else None
+        my_count = sum(1 for c in owners if my_color is not None and c == my_color)
+        opp_count = len(owners) - my_count
+        row[_COLONY + 3] = np.float32(my_count) / np.float32(3)
+        row[_COLONY + 4] = np.float32(opp_count) / np.float32(3)
 
 
 def prompt_id(prompt: str) -> int:

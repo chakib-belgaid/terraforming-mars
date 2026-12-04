@@ -11,6 +11,7 @@ seeds start at 1,000,000, away from the seeds used to generate training data.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -36,7 +37,7 @@ class ModelPolicy:
         self.rng = np.random.default_rng(seed)
 
     def logits(self, decision: Mapping[str, Any]) -> np.ndarray:
-        state = self.states.encode(decision["observation"])
+        state = self.states.encode(decision["observation"], decision.get("pendingCards"))
         choices = self.choices.encode(decision["choices"], decision_context(decision))
         batch = {f"state_{k}": v[None] for k, v in state.items()}
         batch.update({f"choice_{k}": v[None] for k, v in choices.items()})
@@ -124,10 +125,17 @@ def main() -> None:
     parser.add_argument("--draft", action="store_true", help="use the draft variant")
     parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
                         help='e.g. tharsis, or "tharsis,amazonis planitia" to take them in turn')
+    parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu",
+                        help="batch-1 inference is faster and exact on CPU")
+    parser.add_argument("--json", action="store_true", help="print metrics as a single JSON line")
     args = parser.parse_args()
+    mx.set_default_device(mx.cpu if args.device == "cpu" else mx.gpu)
     metrics = evaluate(args.model, args.games, args.opponent, args.expansions, args.seed, args.players, args.draft,
                        args.boards)
-    print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
+    if args.json:
+        print(json.dumps(metrics))
+    else:
+        print(", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()))
 
 
 if __name__ == "__main__":

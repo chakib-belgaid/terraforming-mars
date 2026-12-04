@@ -1,7 +1,7 @@
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
 import {PlayerInput} from '@/server/PlayerInput';
-import {ICard} from '@/server/cards/ICard';
+import {ICard, isIActionCard} from '@/server/cards/ICard';
 import {IProjectCard} from '@/server/cards/IProjectCard';
 import {isIStandardProjectCard, IStandardProjectCard} from '@/server/cards/IStandardProjectCard';
 import {isICorporationCard} from '@/server/cards/corporation/ICorporationCard';
@@ -43,6 +43,16 @@ export type HeuristicWeights = {
   tempo: number;
   /** Further worth of each terraforming step for a player ahead on points, who wants the game to end. */
   leaderTempo: number;
+  /** Extra worth, per remaining generation, of a card with a repeatable action. */
+  engine?: number;
+  /** Most generations a card that collects VP resources is expected to collect for (8). */
+  accrual?: number;
+  /** Factor on the worth of titanium production (1). */
+  titanium?: number;
+  /** M€ taken off the worth of every standard project. */
+  standardProject?: number;
+  /** Further M€ taken off the city standard project. */
+  citySP?: number;
 };
 
 export const DEFAULT_WEIGHTS: HeuristicWeights = {tempo: 6, leaderTempo: 6};
@@ -65,7 +75,7 @@ export class Valuation {
   /** Extra worth of each terraforming step beyond its TR. */
   private readonly tempo: number;
 
-  constructor(public readonly game: IGame, public readonly player: IPlayer, weights: HeuristicWeights = DEFAULT_WEIGHTS) {
+  constructor(public readonly game: IGame, public readonly player: IPlayer, private readonly weights: HeuristicWeights = DEFAULT_WEIGHTS) {
     this.generationsLeft = Valuation.estimateGenerationsLeft(game);
     this.victoryPoint = 3 + 12 / this.generationsLeft;
     const mine = player.getVictoryPoints().total;
@@ -120,7 +130,7 @@ export class Valuation {
   /** Worth of one step of production of `key`. */
   public production(key: UnitKey): number {
     const perGeneration = key === 'energy' ? 1.3 : key === 'heat' ? this.stock('heat') : this.stock(key);
-    return perGeneration * this.generationsLeft;
+    return perGeneration * this.generationsLeft * (key === 'titanium' ? this.weights.titanium ?? 1 : 1);
   }
 
   /** Worth of spending `payment`. */
@@ -273,7 +283,7 @@ export class Valuation {
     }
     if (vp.resourcesHere !== undefined) {
       // Resources accrue roughly once per remaining generation.
-      return Math.min(this.generationsLeft, 8) / (vp.per ?? 1) * this.victoryPoint;
+      return Math.min(this.generationsLeft, this.weights.accrual ?? 8) / (vp.per ?? 1) * this.victoryPoint;
     }
     return this.victoryPoint;
   }
@@ -290,6 +300,9 @@ export class Valuation {
       // Repeatable actions and ongoing effects.
       total += this.generationsLeft * 1.5;
     }
+    if (isIActionCard(card)) {
+      total += this.generationsLeft * (this.weights.engine ?? 0);
+    }
     if (card.behavior === undefined && card.victoryPoints === undefined && card.type !== CardType.ACTIVE) {
       // Nothing to read; assume the card is fairly priced.
       total += (card as IProjectCard).cost ?? 0;
@@ -305,6 +318,11 @@ export class Valuation {
 
   /** Worth of using a standard project, ignoring what it costs. */
   public standardProject(card: IStandardProjectCard): number {
+    const city = card.name.toLowerCase().startsWith('city');
+    return this.standardProjectWorth(card) - (this.weights.standardProject ?? 0) - (city ? this.weights.citySP ?? 0 : 0);
+  }
+
+  private standardProjectWorth(card: IStandardProjectCard): number {
     const name = card.name.toLowerCase();
     if (name.startsWith('power plant')) {
       return this.production('energy');

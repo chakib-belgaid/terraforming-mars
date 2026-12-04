@@ -1,5 +1,6 @@
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {Delegate} from '@/server/turmoil/Turmoil';
 import {Color} from '@/common/Color';
 import {Tag} from '@/common/cards/Tag';
 import {TileType} from '@/common/TileType';
@@ -8,8 +9,8 @@ import {SpaceBonus} from '@/common/boards/SpaceBonus';
 import {SpaceType} from '@/common/boards/SpaceType';
 import {InputResponse} from '@/common/inputs/InputResponse';
 
-/** A card in play and the resources on it. */
-export type TableauCard = {name: string, resources: number};
+/** A card in play, the resources on it, and whether its action has been used this generation. */
+export type TableauCard = {name: string, resources: number, tapped?: boolean};
 
 /** What everyone can see about one player. */
 export type PublicPlayer = {
@@ -30,7 +31,32 @@ export type PublicPlayer = {
 };
 
 /** One occupied board space. */
-export type BoardTile = {space: string, tile: string, owner: Color | undefined};
+export type BoardTile = {space: string, tile: string, owner: Color | undefined, x?: number, y?: number};
+
+/** One colony tile in play. */
+export type ColonyObservation = {
+  name: string;
+  track: number;
+  traded: boolean;
+  owners: Array<Color>;
+};
+
+/** One Turmoil party's delegate standing in observer-relative player order. */
+export type TurmoilPartyObservation = {
+  name: string;
+  leader: Color | 'NEUTRAL' | undefined;
+  delegates: Array<number>;
+  neutralDelegates: number;
+};
+
+/** Public Turmoil state plus the observing player's influence and free-delegate status. */
+export type TurmoilObservation = {
+  dominantParty: string;
+  chairman: Color | 'NEUTRAL' | undefined;
+  influence: number;
+  lobbyAvailable: boolean;
+  parties: Array<TurmoilPartyObservation>;
+};
 
 /**
  * A compact view of the game for one player, holding only what that player may know.
@@ -46,20 +72,30 @@ export type Observation = {
   oceans: number;
   venus: number;
   deckSize: number;
+  actionsTaken?: number;
+  firstPlayer?: Color;
+  expansions?: Array<string>;
+  milestoneClaimedCount?: number;
+  awardFundedCount?: number;
+  awardFundingCost?: number;
   /** The player observing, then the others in seat order after them. */
   players: Array<PublicPlayer>;
   hand: Array<string>;
   preludes: Array<string>;
   board: Array<BoardTile>;
-  milestones: Array<{name: string, claimedBy: Color | undefined}>;
+  milestones: Array<{name: string, claimedBy: Color | undefined, scores?: Array<number>, canClaim?: boolean}>;
   awards: Array<{name: string, fundedBy: Color | undefined, scores: Array<number>}>;
+  colonies?: Array<ColonyObservation>;
+  turmoil?: TurmoilObservation;
   rulingParty: string | undefined;
 };
 
-/** What a choice of one space offers: the space's kind, its placement bonuses and its neighbors. */
+/** What a choice of one space offers: the space's kind, coordinates, placement bonuses and neighbors. */
 export type SpaceFacts = {
   type: string;
   bonus: Array<string>;
+  x?: number;
+  y?: number;
   adjacent: {
     ocean: number,
     greenery: number,
@@ -68,6 +104,10 @@ export type SpaceFacts = {
     mine: number,
     opponents: number,
     emptyLand: number,
+    myGreenery?: number,
+    oppGreenery?: number,
+    myCity?: number,
+    oppCity?: number,
   };
 };
 
@@ -100,29 +140,65 @@ export function describeSpaces(
     if (space === undefined || board === undefined) {
       continue;
     }
-    const adjacent = {ocean: 0, greenery: 0, city: 0, otherTile: 0, mine: 0, opponents: 0, emptyLand: 0};
+    const adjacent = {
+      ocean: 0, greenery: 0, city: 0, otherTile: 0, mine: 0, opponents: 0, emptyLand: 0,
+      myGreenery: 0, oppGreenery: 0, myCity: 0, oppCity: 0,
+    };
     for (const neighbor of board.getAdjacentSpaces(space)) {
       const tile = neighbor.tile?.tileType;
+      const isMine = neighbor.player === player;
+      const isOpp = neighbor.player !== undefined && !isMine;
       if (tile === TileType.OCEAN) {
         adjacent.ocean++;
       } else if (tile === TileType.GREENERY) {
         adjacent.greenery++;
+        if (isMine) {
+          adjacent.myGreenery++;
+        } else if (isOpp) {
+          adjacent.oppGreenery++;
+        }
       } else if (tile === TileType.CITY || tile === TileType.CAPITAL) {
         adjacent.city++;
+        if (isMine) {
+          adjacent.myCity++;
+        } else if (isOpp) {
+          adjacent.oppCity++;
+        }
       } else if (tile !== undefined) {
         adjacent.otherTile++;
       } else if (neighbor.spaceType === SpaceType.LAND) {
         adjacent.emptyLand++;
       }
-      if (neighbor.player === player) {
+      if (isMine) {
         adjacent.mine++;
-      } else if (neighbor.player !== undefined) {
+      } else if (isOpp) {
         adjacent.opponents++;
       }
     }
-    result[id] = {type: space.spaceType, bonus: space.bonus.map((b) => SpaceBonus[b]), adjacent};
+    result[id] = {type: space.spaceType, bonus: space.bonus.map((b) => SpaceBonus[b]), x: space.x, y: space.y, adjacent};
   }
   return result;
+}
+
+function delegateColor(delegate: Delegate | undefined): Color | 'NEUTRAL' | undefined {
+  if (delegate === undefined || delegate === 'NEUTRAL') {
+    return delegate;
+  }
+  return delegate.color;
+}
+
+function activeExpansions(game: IGame): Array<string> {
+  const exp = game.gameOptions.expansions;
+  const active: Array<string> = [];
+  for (const key of ['corpera', 'prelude', 'prelude2', 'venus', 'colonies', 'turmoil', 'promo'] as const) {
+    if (exp[key]) {
+      active.push(key);
+    }
+  }
+  if (game.gameOptions.draftVariant) {
+    active.push('draft');
+  }
+  return active;
 }
 
 function publicPlayer(player: IPlayer): PublicPlayer {
@@ -141,7 +217,11 @@ function publicPlayer(player: IPlayer): PublicPlayer {
     steelValue: player.getSteelValue(),
     titaniumValue: player.getTitaniumValue(),
     tags,
-    tableau: player.tableau.asArray().map((card) => ({name: card.name, resources: card.resourceCount})),
+    tableau: player.tableau.asArray().map((card) => ({
+      name: card.name,
+      resources: card.resourceCount,
+      tapped: player.actionsThisGeneration.has(card.name),
+    })),
     handSize: player.cardsInHand.length,
     passed: player.game.getPassedPlayers().includes(player.color),
     colonies: player.getColoniesCount(),
@@ -153,6 +233,8 @@ function publicPlayer(player: IPlayer): PublicPlayer {
 export function observe(game: IGame, player: IPlayer): Observation {
   const seat = game.players.indexOf(player);
   const players = [...game.players.slice(seat), ...game.players.slice(0, seat)];
+  const colorById = new Map(game.players.map((p) => [p.id, p.color]));
+  const turmoil = game.turmoil;
   return {
     generation: game.generation,
     phase: game.phase,
@@ -161,6 +243,12 @@ export function observe(game: IGame, player: IPlayer): Observation {
     oceans: game.board.getOceanSpaces().length,
     venus: game.getVenusScaleLevel(),
     deckSize: game.projectDeck.drawPile.length,
+    actionsTaken: player.actionsTakenThisRound,
+    firstPlayer: game.first.color,
+    expansions: activeExpansions(game),
+    milestoneClaimedCount: game.claimedMilestones.length,
+    awardFundedCount: game.fundedAwards.length,
+    awardFundingCost: game.getAwardFundingCost(),
     players: players.map(publicPlayer),
     hand: player.cardsInHand.map((card) => card.name),
     preludes: player.preludeCardsInHand.map((card) => card.name),
@@ -168,16 +256,41 @@ export function observe(game: IGame, player: IPlayer): Observation {
       space: space.id,
       tile: TileType[space.tile.tileType],
       owner: space.player?.color,
+      x: space.x,
+      y: space.y,
     }]),
     milestones: game.milestones.map((milestone) => ({
       name: milestone.name,
       claimedBy: game.claimedMilestones.find((c) => c.milestone === milestone)?.player.color,
+      scores: players.map((p) => milestone.getScore(p)),
+      canClaim: milestone.canClaim(player),
     })),
     awards: game.awards.map((award) => ({
       name: award.name,
       fundedBy: game.fundedAwards.find((f) => f.award === award)?.player.color,
       scores: players.map((p) => award.getScore(p)),
     })),
-    rulingParty: game.turmoil?.rulingParty.name,
+    colonies: game.colonies.map((colony) => ({
+      name: colony.name,
+      track: colony.trackPosition,
+      traded: colony.visitor !== undefined,
+      owners: colony.colonies.flatMap((id) => {
+        const c = colorById.get(id);
+        return c === undefined ? [] : [c];
+      }),
+    })),
+    turmoil: turmoil === undefined ? undefined : {
+      dominantParty: turmoil.dominantParty.name,
+      chairman: delegateColor(turmoil.chairman),
+      influence: turmoil.getInfluence(player),
+      lobbyAvailable: !turmoil.usedFreeDelegateAction.has(player) && turmoil.delegateReserve.has(player),
+      parties: turmoil.parties.map((party) => ({
+        name: party.name,
+        leader: delegateColor(party.partyLeader),
+        delegates: players.map((p) => party.delegates.get(p)),
+        neutralDelegates: party.delegates.get('NEUTRAL'),
+      })),
+    },
+    rulingParty: turmoil?.rulingParty.name,
   };
 }

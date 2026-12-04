@@ -104,9 +104,10 @@ def test_fine_tunes_on_selfplay_shards(tmp_path):
     build([log], shards, cards, shard_size=200)
     shutil.copy(tmp_path / "cards.json", shards / "cards.json")
 
-    metrics = train(shards, tmp_path / "next", epochs=1, batch_size=32, init=tmp_path / "start", awr_beta=0.5,
-                    log_every=10_000, device="cpu")
+    metrics = train(shards, tmp_path / "next", epochs=1, batch_size=32, init=tmp_path / "start", ppo_clip=0.2,
+                    entropy_coef=0.01, normalize_advantages=True, log_every=10_000, device="cpu")
     assert metrics["accuracy"] > 0
     model, _ = mlx_model.load(tmp_path / "next")
-    logits, _ = mlx_outputs(model, make_batch())
+    logits, value = mlx_outputs(model, make_batch())
     assert np.isfinite(logits[:, :3]).all()
+    assert value.shape == (2, 3) and np.isfinite(value).all()

@@ -891,6 +891,7 @@ describe('Game', () => {
     const unserializedFieldsInGame: Array<keyof Game> = [
       'createdTime',
       'discardedColonies',
+      'ephemeral',
       'inDoubleDown',
       'inputsThisRound',
       'inTurmoil',

@@ -1,8 +1,9 @@
 """Builds training shards from harness decision logs and loads them back in batches.
 
 Each sample is one decision: the encoded state, the encoded choices, the index chosen, and how
-the game ended for the player who decided. Choices are stored ragged (all choices of all samples
-in one array, with offsets) and padded per batch.
+the game ended for the player who decided (win share, VP margin, normalized placement rank,
+GAE advantage, and behavior policy log-probability). Choices are stored ragged (all choices of
+all samples in one array, with offsets) and padded per batch.
 
     python -m tmbot.dataset data/raw/*.jsonl.gz --out data/shards
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
@@ -22,7 +24,16 @@ from tmbot.cards import CardTable
 from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
 
 MAX_CHOICES = 256
-OUTCOME_KEYS = ("won", "margin", "vp", "advantage")
+OUTCOME_KEYS = ("won", "margin", "vp", "rank", "advantage", "logp")
+
+
+def sigmoid(x: float) -> float:
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, x))))
+
+
+def composite_reward(won: float, margin: float, rank: float) -> float:
+    """Dense multiplayer terminal reward in (0, 1): 70% win share, 20% placement rank, 10% smooth margin."""
+    return 0.7 * won + 0.2 * rank + 0.1 * sigmoid(margin / 10.0)
 
 
 def read_log(path: Path) -> Iterator[dict[str, Any]]:
@@ -34,17 +45,28 @@ def read_log(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def outcomes(result: Mapping[str, Any]) -> dict[str, dict[str, float]]:
-    """How the game ended for each color: win share, VP margin over the best opponent, and VP."""
+    """How the game ended for each color: win share, VP margin over the best opponent, VP, and normalized rank."""
     players = result["players"]
     winners = result["winners"]
+    n = len(players)
+    # Rank by (victoryPoints, megacredits) descending, averaging tied positions into [0, 1].
+    keys = [(p["victoryPoints"], p.get("megacredits", 0)) for p in players]
+    ranks: list[float] = []
+    for k in keys:
+        better = sum(1 for other in keys if other > k)
+        equal = sum(1 for other in keys if other == k)
+        avg_pos = better + (equal - 1) / 2.0  # 0 is best, n - 1 is worst
+        ranks.append(1.0 if n <= 1 else 1.0 - avg_pos / (n - 1))
+
     by_color = {}
-    for player in players:
+    for player, rank in zip(players, ranks):
         others = [p["victoryPoints"] for p in players if p is not player]
         won = 1.0 / len(winners) if player["color"] in winners else 0.0
         by_color[player["color"]] = {
             "won": won,
             "margin": float(player["victoryPoints"] - max(others, default=0)),
             "vp": float(player["victoryPoints"]),
+            "rank": float(rank),
         }
     return by_color
 
@@ -52,10 +74,9 @@ def outcomes(result: Mapping[str, Any]) -> dict[str, dict[str, float]]:
 def gae(values: Sequence[float], reward: float, lam: float) -> list[float]:
     """Generalized advantage estimates for one player's decisions in a game, in order.
 
-    `values` are the model's win estimates at each decision and `reward` is the final win share;
-    there is no discount. `lam` = 1 gives every decision `reward - value`. `lam` = 0 gives each
-    decision the change in estimate by the player's next decision, so a move is judged by what
-    happened right after it rather than by the whole rest of the game.
+    `values` are the model's expected outcome estimates at each decision and `reward` is the final
+    outcome; there is no discount. `lam` = 1 gives every decision `reward - value`. `lam` = 0 gives
+    each decision the change in estimate by the player's next decision.
     """
     advantages = [0.0] * len(values)
     running = 0.0
@@ -69,16 +90,18 @@ def gae(values: Sequence[float], reward: float, lam: float) -> list[float]:
 def samples(paths: Iterable[Path], lam: float = 1.0) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
     """Yields `(decision, choice, outcome)` for every decision of every finished game in `paths`.
 
-    When the log recorded the model's own win estimates (self-play logs), `outcome["advantage"]`
+    When the log recorded the model's own outcome estimates (self-play logs), `outcome["advantage"]`
     is the `gae` estimate with `lam` over each player's decisions; otherwise it is 0. Decisions of
     abandoned games, and decisions logged without an observation, are skipped.
     """
     for path in paths:
-        pending: dict[str, list[tuple[Mapping[str, Any], int, float | None]]] = defaultdict(list)
+        pending: dict[str, list[tuple[Mapping[str, Any], int, float | None, float]]] = defaultdict(list)
         for record in read_log(path):
             if record["type"] == "decision":
                 decision = record["decision"]
-                pending[decision["gameId"]].append((decision, record["choice"], record.get("value")))
+                pending[decision["gameId"]].append((
+                    decision, record["choice"], record.get("value"), float(record.get("logp", 0.0)),
+                ))
             elif record["type"] == "result":
                 result = record["result"]
                 decisions = pending.pop(result["gameId"], [])
@@ -87,13 +110,14 @@ def samples(paths: Iterable[Path], lam: float = 1.0) -> Iterator[tuple[Mapping[s
                 by_color = outcomes(result)
                 advantages = [0.0] * len(decisions)
                 for color, outcome in by_color.items():
-                    mine = [i for i, (d, _, v) in enumerate(decisions) if d["color"] == color and v is not None]
-                    estimates = gae([decisions[i][2] for i in mine], outcome["won"], lam)
+                    mine = [i for i, (d, _, v, _) in enumerate(decisions) if d["color"] == color and v is not None]
+                    reward = composite_reward(outcome["won"], outcome["margin"], outcome["rank"])
+                    estimates = gae([decisions[i][2] for i in mine], reward, lam)
                     for i, advantage in zip(mine, estimates):
                         advantages[i] = advantage
-                for (decision, choice, _), advantage in zip(decisions, advantages):
+                for (decision, choice, _, logp), advantage in zip(decisions, advantages):
                     if decision.get("observation") is not None:
-                        yield decision, choice, {**by_color[decision["color"]], "advantage": advantage}
+                        yield decision, choice, {**by_color[decision["color"]], "advantage": advantage, "logp": logp}
 
 
 class ShardWriter:
@@ -120,7 +144,7 @@ class ShardWriter:
         if len(choices) > MAX_CHOICES or not 0 <= choice < len(choices):
             self.skipped += 1
             return
-        for key, value in self.states.encode(decision["observation"]).items():
+        for key, value in self.states.encode(decision["observation"], decision.get("pendingCards")).items():
             self._state[key].append(value)
         for key, value in self.choices.encode(choices, decision_context(decision)).items():
             self._choice[key].append(value)
@@ -163,7 +187,7 @@ def build(log_paths: Sequence[Path], out_dir: Path, cards: CardTable, shard_size
 class DecisionDataset:
     """The samples of one or more shards, loaded into memory, served as padded batches."""
 
-    def __init__(self, shard_paths: Sequence[Path]) -> None:
+    def __init__(self, shard_paths: Sequence[Path], policy_flags: Sequence[float] | None = None) -> None:
         shards = [dict(np.load(path)) for path in shard_paths]
         if not shards:
             raise ValueError("no shards to load")
@@ -176,6 +200,12 @@ class DecisionDataset:
         for shard in shards[1:]:
             offsets.append(shard["choice_offsets"][1:] + offsets[-1][-1])
         self.offsets = np.concatenate(offsets)
+        if policy_flags is not None:
+            flags = [
+                np.full(len(shard["target"]), float(flag), dtype=np.float32)
+                for shard, flag in zip(shards, policy_flags)
+            ]
+            self.arrays["policy_mask"] = np.concatenate(flags)
 
     def __len__(self) -> int:
         return len(self.offsets) - 1
@@ -187,7 +217,7 @@ class DecisionDataset:
         """
         indices = np.asarray(indices)
         out = {key: value[indices] for key, value in self.arrays.items() if key.startswith("state_")}
-        for key in ("target", "prompt", *OUTCOME_KEYS):
+        for key in ("target", "prompt", "policy_mask", *OUTCOME_KEYS):
             if key in self.arrays:
                 out[key] = self.arrays[key][indices]
         counts = self.offsets[indices + 1] - self.offsets[indices]

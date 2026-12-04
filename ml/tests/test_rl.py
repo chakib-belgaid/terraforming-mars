@@ -118,3 +118,49 @@ def test_gae_spans_monte_carlo_to_one_step():
 def test_normalized_weights_ignore_scale():
     small = awr_weights(np.array([0.01, -0.01]), 1.0, scale=0.01)
     np.testing.assert_allclose(small, np.exp([1.0, -1.0]), rtol=1e-5)
+
+
+def test_outcomes_computes_normalized_multiplayer_rank():
+    from tmbot.dataset import outcomes
+    result = {
+        "winners": ["red"],
+        "players": [
+            {"color": "red", "victoryPoints": 80, "megacredits": 10},
+            {"color": "blue", "victoryPoints": 70, "megacredits": 5},
+            {"color": "green", "victoryPoints": 70, "megacredits": 5},
+            {"color": "yellow", "victoryPoints": 50, "megacredits": 0},
+        ],
+    }
+    out = outcomes(result)
+    assert out["red"]["rank"] == 1.0
+    assert out["yellow"]["rank"] == 0.0
+    np.testing.assert_allclose(out["blue"]["rank"], 0.5)
+    np.testing.assert_allclose(out["green"]["rank"], 0.5)
+
+
+def test_ppo_and_value_replay_training(tiny_model, tmp_path):
+    from tmbot.train import normalize_advantages_by_players
+    logs = [tmp_path / "self.jsonl.gz"]
+    assert play(tiny_model, 2, 7_000_200, "self", logs[0]) == 2
+    shards = tmp_path / "shards"
+    build(logs, shards, CardTable.load(tiny_model / "cards.json"), shard_size=200, lam=0.8)
+    shutil.copy(tiny_model / "cards.json", shards / "cards.json")
+    ds = DecisionDataset(sorted(shards.glob("shard-*.npz")))
+    assert "logp" in ds.arrays and "rank" in ds.arrays
+    assert (ds.arrays["logp"] <= 0).all()
+
+    metrics = train(
+        shards, tmp_path / "ppo", epochs=1, batch_size=32, init=tiny_model,
+        ppo_clip=0.2, entropy_coef=0.01, normalize_advantages=True,
+        value_only_dirs=[shards], log_every=10_000,
+    )
+    assert metrics["accuracy"] > 0
+    assert (tmp_path / "ppo" / "model.safetensors").exists()
+
+    # Per-table-size normalization standardizes each player-count group independently.
+    adv = np.array([1.0, 3.0, 10.0, 30.0], dtype=np.float32)
+    globs = np.zeros((4, 10), dtype=np.float32)
+    globs[:2, 6] = 2 / 5
+    globs[2:, 6] = 4 / 5
+    normed = normalize_advantages_by_players(adv, globs)
+    np.testing.assert_allclose(normed, [-1.0, 1.0, -1.0, 1.0], atol=1e-5)

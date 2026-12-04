@@ -6,7 +6,8 @@ import {Units} from '@/common/Units';
 import {Payment} from '@/common/inputs/Payment';
 import {CardTable} from '@/server/bots/CardTable';
 import {
-  ADJACENT, CHOICE_FEATURES, GLOBAL_FEATURES, MAX_HAND, MAX_PLAYERS, PLAYER_FEATURES, SPACE_BONUS, TARGET, TILE_CITY,
+  ADJACENT, AWARD_FEATURES, CHOICE_FEATURES, GLOBAL_FEATURES, MAX_HAND, MAX_PLAYERS, PLAYER_FEATURES, SPACE_BONUS,
+  SPACE_COORDS, TARGET, TILE_CITY,
   bucket, choiceSkeleton, encodeChoices, encodeDecision, encodeState, promptId, spaceIndex,
 } from '@/server/bots/Encoder';
 import {Observation, PublicPlayer} from '@/server/harness/Observation';
@@ -80,8 +81,9 @@ describe('Encoder', () => {
     expect(state.board_tile.data[5]).eq(TILE_CITY);
     expect(state.board_owner.data[5]).eq(2); // the first opponent
     expect(state.milestone_owner.data[0]).eq(1); // the observer
-    expect(state.award_scores.data[0]).eq(Math.fround(0.15));
-    expect(state.award_scores.data[1]).eq(Math.fround(0.25));
+    expect(state.award_features.dims).deep.eq([8, AWARD_FEATURES]);
+    expect(state.award_features.data[0]).eq(Math.fround(0.15));
+    expect(state.award_features.data[1]).eq(Math.fround(0.25));
   });
 
   it('encodes cards, payments and spaces of choices', () => {
@@ -98,7 +100,7 @@ describe('Encoder', () => {
     expect(encoded.numeric.dims).deep.eq([4, CHOICE_FEATURES]);
     expect(encoded.cards.data[4]).eq(TABLE.id('Asteroid'));
     expect(encoded.numeric.data[CHOICE_FEATURES]).eq(Math.fround(14 / 20));
-    expect(encoded.space.data[2]).eq(5);
+    expect(encoded.numeric.data[2 * CHOICE_FEATURES + SPACE_COORDS]).eq(1); // names a space
     expect(encoded.numeric.data.subarray(3 * CHOICE_FEATURES).some((x) => x !== 0)).is.true;
     expect(new Set(encoded.kind.data).size).eq(4);
   });
@@ -113,7 +115,7 @@ describe('Encoder', () => {
       type: 'land', bonus: ['STEEL', 'STEEL'],
       adjacent: {ocean: 2, greenery: 0, city: 0, otherTile: 0, mine: 1, opponents: 0, emptyLand: 3},
     }};
-    const numeric = encodeChoices(TABLE, choices, ['red', 'blue'], spaces).numeric.data;
+    const numeric = encodeChoices(TABLE, choices, {colors: ['red', 'blue'], spaces}).numeric.data;
 
     expect(numeric[TARGET + 1]).eq(1); // the first opponent
     expect(numeric[CHOICE_FEATURES + TARGET + MAX_PLAYERS]).eq(1);
@@ -129,10 +131,11 @@ describe('Encoder', () => {
     });
 
     expect(Object.keys(inputs)).deep.eq([
-      'state_globals', 'state_players', 'state_player_mask', 'state_hand', 'state_preludes', 'state_tableau',
-      'state_tableau_resources', 'state_board_tile', 'state_board_owner', 'state_milestones', 'state_milestone_owner',
-      'state_awards', 'state_award_owner', 'state_award_scores',
-      'choice_kind', 'choice_cards', 'choice_space', 'choice_numeric', 'prompt', 'choice_mask',
+      'state_globals', 'state_players', 'state_player_mask', 'state_hand', 'state_preludes', 'state_pending',
+      'state_tableau', 'state_tableau_resources', 'state_tableau_tapped', 'state_board_tile', 'state_board_owner',
+      'state_board_coords', 'state_milestones', 'state_milestone_owner', 'state_milestone_features', 'state_awards',
+      'state_award_owner', 'state_award_features', 'state_colonies', 'state_colony_features', 'state_parties',
+      'choice_kind', 'choice_cards', 'choice_colony', 'choice_entity_name', 'choice_numeric', 'prompt', 'choice_mask',
     ]);
     expect(inputs.state_players.dims).deep.eq([1, MAX_PLAYERS, PLAYER_FEATURES]);
     expect(inputs.choice_numeric.dims).deep.eq([1, 2, CHOICE_FEATURES]);

@@ -8,7 +8,7 @@ import {installHarnessEnvironment} from './Environment';
 import {ExpansionMix} from './ExpansionMix';
 import {GameResult, runGame} from './GameRunner';
 import {FirstChoicePolicy, IPolicy, RandomPolicy} from './Policy';
-import {HeuristicPolicy} from './HeuristicPolicy';
+import {DEFAULT_WEIGHTS, HeuristicPolicy} from './HeuristicPolicy';
 import {StdioConnection, StdioPolicy} from './StdioPolicy';
 
 const USAGE = `Plays Terraforming Mars games in memory for bots and self-play.
@@ -100,6 +100,7 @@ async function main() {
       case 'random': return new RandomPolicy(seed * 31 + seat);
       case 'first': return new FirstChoicePolicy();
       case 'heuristic': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0));
+      case 'custom': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0), {...DEFAULT_WEIGHTS, ...JSON.parse(process.env.TMBOT_WEIGHTS ?? '{}')});
       case 'stdio':
         if (connection === undefined) {
           throw new Error('unreachable');

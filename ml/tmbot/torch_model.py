@@ -1,8 +1,8 @@
-"""`PolicyValueNet` in PyTorch, reading and writing the same model directories as the MLX version.
+"""`PolicyValueNet v2` in PyTorch, reading and writing the same model directories as the MLX version.
 
-A model directory holds `model.safetensors`, `config.json` and `cards.json`. The parameter names
-and shapes match `tmbot.model`, so a model trained by either backend plays, serves and
-self-plays with the other. Needs the `torch` extra: `uv sync --extra torch`.
+A model directory holds `model.safetensors`, `config.json` and `cards.json`. Every parameter name
+and shape matches `tmbot.model`, so a model trained by either backend plays, serves, self-plays,
+and exports cleanly to ONNX. Needs the `torch` extra: `uv sync --extra torch`.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from torch import nn
 
 from tmbot.cards import CardTable
 from tmbot.encode import (
-    CHOICE_FEATURES, GLOBAL_FEATURES, KIND_BUCKETS, MAX_PLAYERS, MAX_SPACES, NAME_BUCKETS, PLAYER_FEATURES,
+    AWARD_FEATURES, CHOICE_FEATURES, COLONY_FEATURES, COLONY_TOKENS, GLOBAL_FEATURES, KIND_BUCKETS,
+    MAX_PLAYERS, MILESTONE_FEATURES, NAME_BUCKETS, PARTIES, PARTY_FEATURES, PLAYER_FEATURES,
 )
 from tmbot.model import NEG_INF, TILE_TOKENS, ModelConfig
 
@@ -28,6 +29,22 @@ def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Averages `x` over its second-to-last axis where `mask` is 1."""
     weights = mask[..., None]
     return (x * weights).sum(dim=-2) / weights.sum(dim=-2).clamp(min=1.0)
+
+
+def masked_max(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Takes the max of `x` over its second-to-last axis where `mask` is 1, returning 0 when all masked."""
+    mask_exp = mask[..., None]
+    has_any = (mask_exp.sum(dim=-2) > 0).float()
+    masked = torch.where(mask_exp > 0, x, torch.full_like(x, NEG_INF))
+    return masked.max(dim=-2).values * has_any
+
+
+def gated_pool(x: torch.Tensor, gate: nn.Linear, mask: torch.Tensor) -> torch.Tensor:
+    """Attention-pools `x` over its second-to-last axis where `mask` is 1, returning 0 when all masked."""
+    scores = gate(x).squeeze(-1)
+    scores = torch.where(mask > 0, scores, torch.full_like(scores, NEG_INF))
+    weights = F.softmax(scores, dim=-1) * mask
+    return (x * weights[..., None]).sum(dim=-2)
 
 
 class Embedding(nn.Embedding):
@@ -41,7 +58,7 @@ class Embedding(nn.Embedding):
 
 
 class MLP(nn.Module):
-    """Linear layers with ReLU between them, named `layers.N` like MLX's `nn.Sequential`."""
+    """Linear layers with SiLU between them, named `layers.N` like MLX's `nn.Sequential`."""
 
     def __init__(self, sizes: list[int]) -> None:
         super().__init__()
@@ -49,11 +66,78 @@ class MLP(nn.Module):
         for i, (a, b) in enumerate(zip(sizes, sizes[1:])):
             layers.append(nn.Linear(a, b))
             if i < len(sizes) - 2:
-                layers.append(nn.ReLU())
+                layers.append(nn.SiLU())
         self.layers = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.layers(x)
+
+
+class MultiHeadAttention(nn.Module):
+    """Explicit multi-head attention with identical weight names across MLX, PyTorch and ONNX."""
+
+    def __init__(self, dim: int, n_heads: int) -> None:
+        super().__init__()
+        if dim % n_heads != 0:
+            raise ValueError(f"dim {dim} must be divisible by n_heads {n_heads}")
+        self.n_heads = n_heads
+        self.head_dim = dim // n_heads
+        self.scale = 1.0 / math.sqrt(self.head_dim)
+        self.q_proj = nn.Linear(dim, dim)
+        self.k_proj = nn.Linear(dim, dim)
+        self.v_proj = nn.Linear(dim, dim)
+        self.o_proj = nn.Linear(dim, dim)
+
+    def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, key_mask: torch.Tensor) -> torch.Tensor:
+        b, lq, d = q.shape
+        lk = k.shape[1]
+        qh = self.q_proj(q).reshape(b, lq, self.n_heads, self.head_dim).transpose(1, 2)
+        kh = self.k_proj(k).reshape(b, lk, self.n_heads, self.head_dim).transpose(1, 2)
+        vh = self.v_proj(v).reshape(b, lk, self.n_heads, self.head_dim).transpose(1, 2)
+        scores = torch.matmul(qh, kh.transpose(-2, -1)) * self.scale
+        scores = torch.where(key_mask[:, None, None, :] > 0, scores, torch.full_like(scores, NEG_INF))
+        weights = F.softmax(scores, dim=-1)
+        out = torch.matmul(weights, vh).transpose(1, 2).reshape(b, lq, d)
+        return self.o_proj(out)
+
+
+class TransformerBlock(nn.Module):
+    """Pre-LN self-attention + FFN block over state entities."""
+
+    def __init__(self, dim: int, n_heads: int, hidden: int) -> None:
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn = MultiHeadAttention(dim, n_heads)
+        self.norm2 = nn.LayerNorm(dim)
+        self.ffn = MLP([dim, hidden, dim])
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        x = x + self.attn(h, h, h, mask)
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
+class ChoiceInteractionBlock(nn.Module):
+    """Pre-LN cross-attention to state entities, self-attention across choices, and FFN."""
+
+    def __init__(self, dim: int, n_heads: int, hidden: int) -> None:
+        super().__init__()
+        self.norm_cross = nn.LayerNorm(dim)
+        self.cross_attn = MultiHeadAttention(dim, n_heads)
+        self.norm_self = nn.LayerNorm(dim)
+        self.self_attn = MultiHeadAttention(dim, n_heads)
+        self.norm_ffn = nn.LayerNorm(dim)
+        self.ffn = MLP([dim, hidden, dim])
+
+    def forward(
+        self, c: torch.Tensor, memory: torch.Tensor, entity_mask: torch.Tensor, choice_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        c = c + self.cross_attn(self.norm_cross(c), memory, memory, entity_mask)
+        h = self.norm_self(c)
+        c = c + self.self_attn(h, h, h, choice_mask)
+        c = c + self.ffn(self.norm_ffn(c))
+        return c
 
 
 class CardEncoder(nn.Module):
@@ -63,7 +147,6 @@ class CardEncoder(nn.Module):
         super().__init__()
         self.embedding = Embedding(config.n_cards, config.dim)
         self.project = nn.Linear(config.card_features, config.dim)
-        # A constant, not a trained or saved parameter.
         self.register_buffer("features", torch.as_tensor(features, dtype=torch.float32), persistent=False)
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
@@ -71,67 +154,143 @@ class CardEncoder(nn.Module):
 
 
 class StateEncoder(nn.Module):
+    """Produces a sequence of contextualized state entity tokens `[B, M, d]` and their mask `[B, M]`."""
+
     def __init__(self, config: ModelConfig, cards: CardEncoder) -> None:
         super().__init__()
         d = config.dim
         self.cards = cards
-        self.player = nn.Linear(PLAYER_FEATURES, d)
-        self.resources = nn.Linear(1, d)
-        self.tile = Embedding(TILE_TOKENS, 32)
-        self.position = Embedding(MAX_SPACES, 32)
-        self.milestone = Embedding(NAME_BUCKETS, 16)
-        self.award = Embedding(NAME_BUCKETS, 16)
-        self.owner = Embedding(MAX_PLAYERS + 1, 16)
-        self.award_scores = nn.Linear(MAX_PLAYERS, 16)
-        self.prompt = Embedding(NAME_BUCKETS, d)
-        width = GLOBAL_FEATURES + MAX_PLAYERS * d + 2 * d + 32 + TILE_TOKENS + 16 + 16
-        self.mix = MLP([width, config.hidden, d])
-        self.register_buffer("positions", torch.arange(MAX_SPACES)[None, :], persistent=False)
 
-    def forward(self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor) -> torch.Tensor:
-        tableau_mask = (s["tableau"] > 0).float()
-        tableau = self.cards(s["tableau"]) + self.resources(s["tableau_resources"][..., None])
-        players = F.relu(self.player(s["players"]) + masked_mean(tableau, tableau_mask))
-        players = players * s["player_mask"][..., None]
-        hand = masked_mean(self.cards(s["hand"]), (s["hand"] > 0).float())
-        preludes = masked_mean(self.cards(s["preludes"]), (s["preludes"] > 0).float())
+        self.global_proj = nn.Linear(GLOBAL_FEATURES, d)
+        self.prompt = Embedding(NAME_BUCKETS, d)
+
+        self.tableau_item = nn.Linear(d + 2, d)
+        self.tableau_gate = nn.Linear(d, 1)
+        self.player_proj = nn.Linear(PLAYER_FEATURES + d, d)
+        self.is_self = Embedding(2, d)
+
+        self.hand_gate = nn.Linear(d, 1)
+        self.prelude_gate = nn.Linear(d, 1)
+        self.pending_gate = nn.Linear(d, 1)
+        self.cards_proj = nn.Linear(3 * d, d)
+
+        self.tile = Embedding(TILE_TOKENS, 32)
+        self.board_item = nn.Linear(34, 64)
+        self.board_proj = nn.Linear(128 + TILE_TOKENS, d)
+
+        self.milestone = Embedding(NAME_BUCKETS, 32)
+        self.award = Embedding(NAME_BUCKETS, 32)
+        self.owner = Embedding(MAX_PLAYERS + 1, 16)
+        self.milestone_proj = nn.Linear(32 + 16 + MILESTONE_FEATURES, d)
+        self.award_proj = nn.Linear(32 + 16 + AWARD_FEATURES, d)
+
+        self.colony = Embedding(COLONY_TOKENS, 32)
+        self.colony_proj = nn.Linear(32 + COLONY_FEATURES, d)
+
+        self.party = Embedding(len(PARTIES), 32)
+        self.party_proj = nn.Linear(32 + PARTY_FEATURES, d)
+
+        self.blocks = nn.ModuleList([
+            TransformerBlock(d, config.n_heads, config.hidden) for _ in range(config.n_state_layers)
+        ])
+        self.final_norm = nn.LayerNorm(d)
+
+        self.register_buffer("is_self_ids", torch.tensor([1, 0, 0, 0, 0], dtype=torch.long), persistent=False)
+        self.register_buffer("party_ids", torch.arange(len(PARTIES), dtype=torch.long), persistent=False)
+
+    def forward(self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = s["globals"].shape[0]
+        ones = torch.ones((batch, 1), dtype=torch.float32, device=s["globals"].device)
+
+        global_tok = (self.global_proj(s["globals"]) + self.prompt(prompt)).unsqueeze(1)
+
+        hand_pool = gated_pool(self.cards(s["hand"]), self.hand_gate, (s["hand"] > 0).float())
+        prelude_pool = gated_pool(self.cards(s["preludes"]), self.prelude_gate, (s["preludes"] > 0).float())
+        pending_pool = gated_pool(self.cards(s["pending"]), self.pending_gate, (s["pending"] > 0).float())
+        cards_tok = self.cards_proj(torch.cat([hand_pool, prelude_pool, pending_pool], dim=-1)).unsqueeze(1)
 
         token = s["board_tile"].long() * (MAX_PLAYERS + 1) + s["board_owner"].long()
         occupied = (s["board_tile"] > 0).float()
-        board = masked_mean(self.tile(token) + self.position(self.positions), occupied)
+        tile_h = F.silu(self.board_item(torch.cat([self.tile(token), s["board_coords"]], dim=-1)))
         counts = (F.one_hot(token, TILE_TOKENS).float() * occupied[..., None]).sum(dim=1) / 20
+        board_tok = self.board_proj(
+            torch.cat([masked_mean(tile_h, occupied), masked_max(tile_h, occupied), counts], dim=-1),
+        ).unsqueeze(1)
 
-        milestones = masked_mean(
-            self.milestone(s["milestones"]) + self.owner(s["milestone_owner"]), (s["milestones"] > 0).float())
-        awards = masked_mean(
-            self.award(s["awards"]) + self.owner(s["award_owner"]) + self.award_scores(s["award_scores"]),
-            (s["awards"] > 0).float())
-
-        batch = s["globals"].shape[0]
-        features = torch.cat([
-            s["globals"], players.reshape(batch, -1), hand, preludes, board, counts, milestones, awards,
+        tableau_mask = (s["tableau"] > 0).float()
+        tab_in = torch.cat([
+            self.cards(s["tableau"]),
+            s["tableau_resources"][..., None],
+            s["tableau_tapped"][..., None],
         ], dim=-1)
-        return F.relu(self.mix(features) + self.prompt(prompt))
+        tab_pool = gated_pool(F.silu(self.tableau_item(tab_in)), self.tableau_gate, tableau_mask)
+        player_toks = self.player_proj(torch.cat([s["players"], tab_pool], dim=-1)) + self.is_self(self.is_self_ids)
+        player_mask = s["player_mask"]
+
+        milestone_mask = (s["milestones"] > 0).float()
+        milestone_toks = self.milestone_proj(torch.cat([
+            self.milestone(s["milestones"]),
+            self.owner(s["milestone_owner"]),
+            s["milestone_features"],
+        ], dim=-1))
+
+        award_mask = (s["awards"] > 0).float()
+        award_toks = self.award_proj(torch.cat([
+            self.award(s["awards"]),
+            self.owner(s["award_owner"]),
+            s["award_features"],
+        ], dim=-1))
+
+        colony_mask = (s["colonies"] > 0).float()
+        colony_toks = self.colony_proj(torch.cat([
+            self.colony(s["colonies"]),
+            s["colony_features"],
+        ], dim=-1))
+
+        party_mask = (s["parties"][..., 0] > 0).float()
+        party_emb = self.party(self.party_ids).unsqueeze(0).expand(batch, -1, -1)
+        party_toks = self.party_proj(torch.cat([party_emb, s["parties"]], dim=-1))
+
+        entities = torch.cat([
+            global_tok, cards_tok, board_tok, player_toks, milestone_toks, award_toks, colony_toks, party_toks,
+        ], dim=1)
+        entity_mask = torch.cat([
+            ones, ones, ones, player_mask, milestone_mask, award_mask, colony_mask, party_mask,
+        ], dim=1)
+
+        for block in self.blocks:
+            entities = block(entities, entity_mask)
+        return self.final_norm(entities), entity_mask
 
 
 class ChoiceEncoder(nn.Module):
+    """Encodes each legal choice into a `dim`-wide token."""
+
     def __init__(self, config: ModelConfig, cards: CardEncoder) -> None:
         super().__init__()
         d = config.dim
         self.cards = cards
+        self.card_gate = nn.Linear(d, 1)
         self.kind = Embedding(KIND_BUCKETS, d)
-        self.space = Embedding(MAX_SPACES, d)
+        self.colony = Embedding(COLONY_TOKENS, d)
+        self.entity_name = Embedding(NAME_BUCKETS, d)
         self.numeric = nn.Linear(CHOICE_FEATURES, d)
-        self.out = nn.Linear(d, d)
+        self.out = MLP([d, config.hidden, d])
 
     def forward(self, c: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        named = masked_mean(self.cards(c["cards"]), (c["cards"] > 0).float())
-        x = self.kind(c["kind"]) + named + self.space(c["space"]) + self.numeric(c["numeric"])
-        return self.out(F.relu(x))
+        named = gated_pool(self.cards(c["cards"]), self.card_gate, (c["cards"] > 0).float())
+        x = (
+            self.kind(c["kind"])
+            + named
+            + self.colony(c["colony"])
+            + self.entity_name(c["entity_name"])
+            + self.numeric(c["numeric"])
+        )
+        return self.out(F.silu(x))
 
 
 class PolicyValueNet(nn.Module):
-    """Scores every choice of a decision and predicts the decider's outcome."""
+    """Scores every choice of a decision via entity cross-attention + choice self-attention and predicts outcome."""
 
     def __init__(self, config: ModelConfig, card_features: np.ndarray) -> None:
         super().__init__()
@@ -140,20 +299,27 @@ class PolicyValueNet(nn.Module):
         self.state_encoder = StateEncoder(config, cards)
         self.choice_encoder = ChoiceEncoder(config, cards)
         d = config.dim
-        self.scorer = MLP([3 * d, config.hidden, 1])
-        # Outputs: win logit, VP margin / 20.
-        self.value = MLP([d, config.hidden, 2])
+        self.choice_blocks = nn.ModuleList([
+            ChoiceInteractionBlock(d, config.n_heads, config.hidden) for _ in range(config.n_choice_layers)
+        ])
+        self.scorer_norm = nn.LayerNorm(d)
+        self.scorer = MLP([d, d, 1])
+        # Outputs: win logit, VP margin / 20, normalized rank logit.
+        self.value = MLP([3 * d, config.hidden, 3])
 
     def forward(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        """Returns choice logits `[B, C]` (padding at -1e9) and value outputs `[B, 2]`."""
+        """Returns choice logits `[B, C]` (padding at -1e9) and value outputs `[B, 3]`."""
         state = {k[len("state_"):]: v for k, v in batch.items() if k.startswith("state_")}
         choices = {k[len("choice_"):]: v for k, v in batch.items() if k.startswith("choice_")}
-        h = self.state_encoder(state, batch["prompt"])
+        entities, entity_mask = self.state_encoder(state, batch["prompt"])
         c = self.choice_encoder(choices)
-        hb = h[:, None, :].expand_as(c)
-        logits = self.scorer(torch.cat([hb, c, hb * c], dim=-1)).squeeze(-1)
-        logits = torch.where(batch["choice_mask"] > 0, logits, torch.full_like(logits, NEG_INF))
-        return logits, self.value(h)
+        choice_mask = batch["choice_mask"]
+        for block in self.choice_blocks:
+            c = block(c, entities, entity_mask, choice_mask)
+        logits = self.scorer(self.scorer_norm(c)).squeeze(-1)
+        logits = torch.where(choice_mask > 0, logits, torch.full_like(logits, NEG_INF))
+        val_in = torch.cat([entities[:, 0], entities[:, 3], masked_mean(entities, entity_mask)], dim=-1)
+        return logits, self.value(val_in)
 
 
 def to_torch(batch: Mapping[str, np.ndarray], device: torch.device | str = "cpu") -> dict[str, torch.Tensor]:

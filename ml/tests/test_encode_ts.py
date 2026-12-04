@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(shutil.which("npx") is None, reason="needs node 
 
 def python_inputs(cards: CardTable, decision: dict) -> dict[str, np.ndarray]:
     """The model inputs `tmbot.play.ModelPolicy` builds for one decision."""
-    state = StateEncoder(cards).encode(decision["observation"])
+    state = StateEncoder(cards).encode(decision["observation"], decision.get("pendingCards"))
     choices = ChoiceEncoder(cards).encode(decision["choices"], decision_context(decision))
     inputs = {f"state_{k}": v[None] for k, v in state.items()}
     inputs.update({f"choice_{k}": v[None] for k, v in choices.items()})

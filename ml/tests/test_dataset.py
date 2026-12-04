@@ -61,4 +61,4 @@ def test_model_accepts_dataset_batches(logs, cards, tmp_path):
     model = PolicyValueNet(ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=16, hidden=32), cards.features)
     logits, value = model(to_mx(batch))
     assert logits.shape == batch["choice_mask"].shape
-    assert value.shape == (16, 2)
+    assert value.shape == (16, 3)
