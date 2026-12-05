@@ -212,6 +212,59 @@ describe('BotDriver', () => {
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '6'})?.topK).eq(6);
   });
 
+  it('keeps the policy top choice when lookahead cannot simulate it', async () => {
+    const {EarthCatapult} = await import('@/server/cards/base/EarthCatapult');
+    const {Sponsors} = await import('@/server/cards/base/Sponsors');
+    const [game, player] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.heat = 8;
+    // With two cards, Sell patents picks them one at a time, so the menu cannot answer it in one response.
+    player.cardsInHand = [new EarthCatapult(), new Sponsors()];
+    player.takeAction();
+    const input = player.getWaitingFor();
+    expect(input).is.not.undefined;
+    const choices = expand(input!, player);
+    const sellIdx = choices.findIndex((c) => c.label.startsWith('Sell patents'));
+    const passIdx = choices.findIndex((c) => c.label === 'Pass for this generation');
+    const heatIdx = choices.findIndex((c) => c.label === 'Convert 8 heat into temperature');
+    expect(choices[sellIdx]?.response).is.undefined;
+    expect(passIdx).is.greaterThanOrEqual(0);
+    expect(heatIdx).is.greaterThanOrEqual(0);
+
+    // Lookahead cannot simulate selling patents, and every outcome it can simulate looks the same.
+    const model: IModel = {
+      description: 'flat-value test model',
+      name: 'flat-value',
+      async choose(): Promise<number> {
+        return sellIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        if (decision.choices.length === choices.length) {
+          logits[sellIdx] = 1;
+          logits[passIdx] = 0;
+          logits[heatIdx] = 0;
+        }
+        return {logits, value: new Float32Array([0, 0, 0])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input: input!, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(sellIdx);
+  });
+
   it('never saves lookahead clones', async () => {
     const {EarthCatapult} = await import('@/server/cards/base/EarthCatapult');
     const {Sponsors} = await import('@/server/cards/base/Sponsors');

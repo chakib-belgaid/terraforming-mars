@@ -165,12 +165,13 @@ export async function chooseWithLookahead(
     return bestIdx;
   }
 
+  // The top choice always competes, on its prior alone when it needs follow-up decisions to simulate.
   const candidates = Array.from({length: n}, (_, i) => i)
-    .filter((i) => probs[i] >= config.minCandidateProb && decision.choices[i].response !== undefined)
+    .filter((i) => i === bestIdx || (probs[i] >= config.minCandidateProb && decision.choices[i].response !== undefined))
     .sort((a, b) => probs[b] - probs[a])
     .slice(0, config.topK);
 
-  if (candidates.length < 2) {
+  if (candidates.filter((i) => decision.choices[i].response !== undefined).length < 2) {
     return bestIdx;
   }
 
@@ -179,8 +180,6 @@ export async function chooseWithLookahead(
   const beforeDeckSize = context.game.projectDeck.drawPile.length;
   const beforeHandSize = context.player.cardsInHand.length;
 
-  let chosenIdx = bestIdx;
-  let chosenScore = Math.log(Math.max(probs[bestIdx], 1e-12));
   type EvalEntry = {
     idx: number;
     priorLog: number;
@@ -323,7 +322,8 @@ export async function chooseWithLookahead(
     undefined;
 
   const terminalWeight = Math.max(config.valueWeight * 4, 6.0);
-  let hasChosen = false;
+  let chosenIdx = bestIdx;
+  let chosenScore = -Infinity;
   for (const e of entries) {
     let score = e.priorLog;
     if (e.terminalDelta !== undefined) {
@@ -337,10 +337,9 @@ export async function chooseWithLookahead(
         score += config.valueWeight * (val - meanNonTerminal);
       }
     }
-    if (!hasChosen || score > chosenScore) {
+    if (score > chosenScore) {
       chosenIdx = e.idx;
       chosenScore = score;
-      hasChosen = true;
     }
   }
 
