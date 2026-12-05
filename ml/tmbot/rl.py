@@ -270,8 +270,6 @@ def _evaluate_parallel(
         prefix = "vs_start_" if suffix.startswith("vs_start_") else ""
         tail = suffix[len(prefix):]
         for key, value in metrics.items():
-            if prefix and not key.startswith(("win_rate", "margin")):
-                continue
             results[f"{prefix}{key}{tail}"] = value
     return results
 

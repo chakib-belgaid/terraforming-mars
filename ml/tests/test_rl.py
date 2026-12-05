@@ -227,6 +227,7 @@ def test_run_refuses_overwrite_and_resumes_cleanly(tiny_model, tmp_path):
         backend="mlx", batch_size=16, league=True,
     )
     assert [h["iteration"] for h in history] == [0, 1]
+    assert history[-1]["vs_start_games"] + history[-1]["vs_start_abandoned"] == 2
     assert (out / "run_config.json").exists()
     assert discover_completed_iterations(out) == [0, 1]
 
@@ -245,7 +246,44 @@ def test_run_refuses_overwrite_and_resumes_cleanly(tiny_model, tmp_path):
         backend="mlx", batch_size=16, league=True, resume=True,
     )
     assert [h["iteration"] for h in resumed] == [0, 1, 2]
+    assert resumed[-1]["vs_start_games"] + resumed[-1]["vs_start_abandoned"] == 2
     assert "train_ppo_kl" in resumed[-1]
+
+
+def test_evaluate_parallel_preserves_vs_start_games_and_abandoned(monkeypatch, tmp_path):
+    import json
+    from tmbot import rl
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def communicate(self):
+            return json.dumps(self._payload) + "\n", ""
+
+    payloads = [
+        {"games": 48.0, "win_rate": 0.75, "margin": 17.0, "abandoned": 0.0},
+        {"games": 47.0, "win_rate": 0.60, "margin": 1.5, "abandoned": 1.0},
+        {"games": 95.0, "win_rate": 0.25, "margin": -9.0, "abandoned": 1.0},
+    ]
+    it = iter(payloads)
+    monkeypatch.setattr(rl.subprocess, "Popen", lambda *a, **kw: FakeProc(next(it)))
+
+    metrics = rl._evaluate_parallel(
+        tmp_path,
+        24,
+        [
+            (2, "heuristic", "_2p"),
+            (2, "model:start", "vs_start__2p"),
+            (4, "model:start", "vs_start__4p"),
+        ],
+    )
+    assert metrics["games_2p"] == 48.0 and metrics["abandoned_2p"] == 0.0
+    assert metrics["vs_start_games_2p"] == 47.0 and metrics["vs_start_abandoned_2p"] == 1.0
+    assert metrics["vs_start_win_rate_2p"] == 0.60 and metrics["vs_start_margin_2p"] == 1.5
+    assert metrics["vs_start_games_4p"] == 95.0 and metrics["vs_start_abandoned_4p"] == 1.0
 
 
 def test_refresh_cards_validates_alignment_and_updates(tiny_model, tmp_path):
