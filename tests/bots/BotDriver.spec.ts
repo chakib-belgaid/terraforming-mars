@@ -14,6 +14,7 @@ import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
+import {GameLoader} from '@/server/database/GameLoader';
 import {testGame} from '../TestGame';
 
 function newGame(): [IGame, Player, Player] {
@@ -209,6 +210,62 @@ describe('BotDriver', () => {
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1'})?.depth).eq(2);
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1ply'})?.depth).eq(1);
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '6'})?.topK).eq(6);
+  });
+
+  it('never saves lookahead clones', async () => {
+    const {EarthCatapult} = await import('@/server/cards/base/EarthCatapult');
+    const {Sponsors} = await import('@/server/cards/base/Sponsors');
+    // With undo, every resumed action saves the game, so clones that resume as live games would save.
+    const [game, player] = testGame(2, {undoOption: true});
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.megaCredits = 27;
+    player.cardsInHand = [new EarthCatapult(), new Sponsors()];
+    player.takeAction();
+    const input = player.getWaitingFor();
+    expect(input).is.not.undefined;
+    const choices = expand(input!, player);
+    const model: IModel = {
+      description: 'flat test model',
+      name: 'flat',
+      async choose(): Promise<number> {
+        return 0;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        decision.choices.forEach((c, i) => {
+          if (c.label.includes('Sponsors') || c.label.includes('Earth Catapult')) {
+            logits[i] = 0;
+          }
+        });
+        const tableau = decision.observation.players[0]?.tableau.length ?? 0;
+        return {logits, value: new Float32Array([tableau, 0, tableau])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const loader = GameLoader.getInstance();
+    const saveGame = loader.saveGame;
+    const saved: Array<IGame> = [];
+    loader.saveGame = async (g: IGame) => {
+      saved.push(g);
+    };
+    try {
+      await chooseWithLookahead(model, decision, {game, player, input: input!, choices}, DEFAULT_LOOKAHEAD);
+    } finally {
+      loader.saveGame = saveGame;
+    }
+
+    expect(saved).is.empty;
   });
 
   it('uses 2-action turn lookahead to discover discount play-order combos (Earth Catapult -> Sponsors)', async () => {

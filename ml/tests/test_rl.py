@@ -8,7 +8,8 @@ import pytest
 from tmbot.cards import CardTable
 from tmbot.dataset import DecisionDataset, build, gae, samples
 from tmbot.model import ModelConfig, PolicyValueNet, save
-from tmbot.selfplay import play
+from tmbot.rl import _worker_drafts
+from tmbot.selfplay import play, sample_choice
 from tmbot.train import awr_weights, train
 
 pytestmark = pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
@@ -164,3 +165,19 @@ def test_ppo_and_value_replay_training(tiny_model, tmp_path):
     globs[2:, 6] = 4 / 5
     normed = normalize_advantages_by_players(adv, globs)
     np.testing.assert_allclose(normed, [-1.0, 1.0, -1.0, 1.0], atol=1e-5)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5, 0.85, 1.0, 2.0])
+def test_sampled_logp_is_untempered(temperature):
+    logits = np.array([2.0, -1.0, 0.5, 3.0])
+    rng = np.random.default_rng(0)
+    log_probs = logits - np.log(np.exp(logits).sum())
+    for _ in range(20):
+        choice, logp = sample_choice(logits, temperature, rng)
+        assert logp == pytest.approx(log_probs[choice])
+
+
+def test_draft_mix_covers_every_table_size():
+    sizes = (2, 3, 4, 5)
+    tables = {(sizes[w % len(sizes)], _worker_drafts(w, len(sizes))) for w in range(20)}
+    assert tables == {(size, draft) for size in sizes for draft in (True, False)}

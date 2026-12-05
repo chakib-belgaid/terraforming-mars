@@ -4,8 +4,8 @@
         --opponent self --out runs/raw/selfplay.jsonl.gz
 
 Logs use the harness format, with each decision also carrying `value` (the model's composite
-expected outcome matching `tmbot.dataset.composite_reward`) and `logp` (the behavior policy's
-log-probability of the chosen action, for clipped PPO updates).
+expected outcome matching `tmbot.dataset.composite_reward`) and `logp` (the model's
+log-probability of the chosen action at temperature 1, for clipped PPO updates).
 """
 
 from __future__ import annotations
@@ -24,6 +24,23 @@ from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_i
 from tmbot.harness import Harness
 from tmbot.model import PolicyValueNet, load, to_mx
 from tmbot.play import opponent_seat, seatings
+
+
+def sample_choice(logits: np.ndarray, temperature: float, rng: np.random.Generator) -> tuple[int, float]:
+    """Samples a choice from `softmax(logits / temperature)`, or takes the argmax at temperature 0.
+
+    The log-probability returned is the model's own, at temperature 1, whatever `temperature` sampled the
+    choice: training compares it with the untempered policy, so the PPO ratio starts at 1.
+    """
+    z = logits - logits.max()
+    log_probs = z - np.log(np.exp(z).sum())
+    if temperature <= 0:
+        choice = int(np.argmax(logits))
+    else:
+        zt = z / temperature
+        p = np.exp(zt - np.log(np.exp(zt).sum()))
+        choice = int(rng.choice(len(p), p=p))
+    return choice, float(log_probs[choice])
 
 
 class RecordingPolicy:
@@ -51,16 +68,7 @@ class RecordingPolicy:
         margin = float(value[0, 1].item()) * 20.0
         rank = float(mx.sigmoid(value[0, 2]).item())
         expected_outcome = composite_reward(win, margin, rank)
-        if self.temperature <= 0:
-            choice = int(np.argmax(logits))
-            z = logits - logits.max()
-            logp = float(z[choice] - np.log(np.exp(z).sum()))
-        else:
-            z = (logits - logits.max()) / self.temperature
-            log_denom = float(np.log(np.exp(z).sum()))
-            p = np.exp(z - log_denom)
-            choice = int(self.rng.choice(len(p), p=p))
-            logp = float(z[choice] - log_denom)
+        choice, logp = sample_choice(logits, self.temperature, self.rng)
         self.log.write(json.dumps({
             "type": "decision", "decision": decision, "choice": choice, "value": expected_outcome, "logp": logp,
         }) + "\n")

@@ -1720,7 +1720,12 @@ export class Game implements IGame, Logger {
     return addDays(this.createdTime, days).getTime();
   }
 
-  public static deserialize(d: SerializedGame): Game {
+  /**
+   * Rebuilds a game from `d` and resumes its current phase.
+   *
+   * With `ephemeral`, the game is a search clone from the start, so resuming it never saves it or marks it in `GameLoader`.
+   */
+  public static deserialize(d: SerializedGame, ephemeral: boolean = false): Game {
     const gameOptions = d.gameOptions;
     gameOptions.boardName = normalizeBoardName(gameOptions.boardName);
     if (gameOptions.escapeVelocity !== undefined) {
@@ -1760,6 +1765,7 @@ export class Game implements IGame, Logger {
     const ceoDeck = CeoDeck.deserialize(d.ceoDeck, rng);
 
     const game = new Game(d.id, d.name, players, marsBotPlayer, first, d.activePlayer, d.spectatorId, gameOptions, rng, board, projectDeck, corporationDeck, preludeDeck, ceoDeck, d.tags);
+    game.ephemeral = ephemeral;
     game.resettable = true;
     game.spectatorId = d.spectatorId;
     game.createdTime = new Date(d.createdTimeMs);
@@ -1877,7 +1883,7 @@ export class Game implements IGame, Logger {
       game.activePlayer.takeAction();
     }
 
-    if (game.phase === Phase.END) {
+    if (game.phase === Phase.END && !game.ephemeral) {
       GameLoader.getInstance().mark(game.id);
     }
     return game;

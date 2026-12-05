@@ -199,8 +199,7 @@ export async function chooseWithLookahead(
     }
     const entry: EvalEntry = {idx, priorLog};
     try {
-      const clone = Game.deserialize(structuredClone(snapshot));
-      clone.ephemeral = true;
+      const clone = Game.deserialize(structuredClone(snapshot), true);
       const clonedPlayer = clone.players.find((p) => p.id === context.player.id);
       if (clonedPlayer !== undefined && clonedPlayer.getWaitingFor()?.type === context.input.type) {
         resetTableauCardState(clonedPlayer);
@@ -258,8 +257,7 @@ export async function chooseWithLookahead(
                   continue;
                 }
                 try {
-                  const clone2 = Game.deserialize(structuredClone(snap2));
-                  clone2.ephemeral = true;
+                  const clone2 = Game.deserialize(structuredClone(snap2), true);
                   const p2 = clone2.players.find((p) => p.id === context.player.id);
                   if (p2 === undefined || p2.getWaitingFor()?.type !== nextInput.type) {
                     continue;

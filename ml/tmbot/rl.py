@@ -57,6 +57,14 @@ def _worker_game_counts(games: int, workers: int, players: Sequence[int]) -> lis
     return counts
 
 
+def _worker_drafts(worker: int, sizes: int) -> bool:
+    """Whether `worker` plays with the draft under `--draft-mix`.
+
+    Workers take the table sizes in turn, so each size's workers alternate draft and no draft.
+    """
+    return (worker // sizes) % 2 == 0
+
+
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
              draft: bool = False, boards: Sequence[str] = ("tharsis",), draft_mix: bool = False) -> list[Path]:
@@ -72,7 +80,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         # Each table size gets an equal share of workers, and its workers face different opponents.
         size = players[worker % len(players)]
         opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
-        use_draft = (worker % 2 == 0) if draft_mix else draft
+        use_draft = _worker_drafts(worker, len(players)) if draft_mix else draft
         if opponent.startswith("model:"):
             label = Path(opponent[len("model:"):]).name
         elif opponent.startswith("onnx:"):
