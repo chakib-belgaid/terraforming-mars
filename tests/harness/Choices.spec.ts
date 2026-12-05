@@ -11,6 +11,7 @@ import {SelectAmount} from '@/server/inputs/SelectAmount';
 import {GainResources} from '@/server/inputs/GainResources';
 import {AndOptions} from '@/server/inputs/AndOptions';
 import {PlayerInput} from '@/server/PlayerInput';
+import {message} from '@/server/logs/MessageBuilder';
 import {StormCraftIncorporated} from '@/server/cards/colonies/StormCraftIncorporated';
 import {SelectProjectCardToPlay} from '@/server/inputs/SelectProjectCardToPlay';
 import {Psychrophiles} from '@/server/cards/prelude/Psychrophiles';
@@ -179,5 +180,16 @@ describe('Choices', () => {
       {type: 'space', spaceId: spaces[1].id},
       {type: 'space', spaceId: spaces[2].id},
     ]});
+  });
+
+  it('preserves child message metadata when flattening AndOptions', () => {
+    const pay = new SelectOption(message('Pay ${0} M€', (b) => b.number(9)));
+    const target = new SelectOption(message('Remove plants from ${0}', (b) => b.player(player)));
+    const input = new AndOptions(pay, target);
+
+    const choices = expand(input, player);
+
+    expect(choices).has.length(1);
+    expect(choices[0].meta).deep.eq({amount: 9, target: player.color});
   });
 });

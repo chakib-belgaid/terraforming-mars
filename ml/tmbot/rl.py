@@ -57,12 +57,17 @@ def _worker_game_counts(games: int, workers: int, players: Sequence[int]) -> lis
     return counts
 
 
-def _worker_drafts(worker: int, sizes: int) -> bool:
+def _worker_drafts(worker: int, sizes: int, opponents: int = 1) -> bool:
     """Whether `worker` plays with the draft under `--draft-mix`.
 
     Workers take the table sizes in turn, so each size's workers alternate draft and no draft.
+    When `opponents` is even, the parity flips after each full pass through the opponents so
+    each `(table_size, opponent)` pair sees both draft and no draft.
     """
-    return (worker // sizes) % 2 == 0
+    round_ = worker // sizes
+    if opponents > 0 and opponents % 2 == 0:
+        return ((round_ // opponents) + round_) % 2 == 0
+    return round_ % 2 == 0
 
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
@@ -80,7 +85,7 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         # Each table size gets an equal share of workers, and its workers face different opponents.
         size = players[worker % len(players)]
         opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
-        use_draft = _worker_drafts(worker, len(players)) if draft_mix else draft
+        use_draft = _worker_drafts(worker, len(players), len(opponents)) if draft_mix else draft
         if opponent.startswith("model:"):
             label = Path(opponent[len("model:"):]).name
         elif opponent.startswith("onnx:"):
@@ -247,10 +252,11 @@ def main() -> None:
     parser.add_argument("--lam", type=float, default=0.8,
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
     parser.add_argument("--lam-long", type=float, default=0.0,
-                        help="Optional second long-horizon GAE lambda blended 50/50 with --lam (e.g. 0.985)")
+                        help="Optional second long-horizon GAE lambda blended 75/25 with --lam (e.g. 0.95)")
     parser.add_argument("--extra-opponents", default="",
                         help="Comma-separated extra opponents for self-play (e.g. engine,engine:3,onnx:ml/models/v2-ppo-full)")
-    parser.add_argument("--normalize", action="store_true", help="normalize advantages per table size")
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
+                        help="normalize advantages per table size (default: enabled)")
     parser.add_argument("--expansions", default="corpera",
                         help='expansions for self-play and evaluation; one ending in "?" is on in about half the games')
     parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),

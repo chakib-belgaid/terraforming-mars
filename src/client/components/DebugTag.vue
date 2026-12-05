@@ -44,7 +44,6 @@ onMounted(async () => {
   color: #bbb;
   font-family: monospace;
   font-size: 10px;
-  pointer-events: none;
   user-select: text;
 }
 

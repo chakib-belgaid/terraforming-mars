@@ -28,7 +28,7 @@ const UNITS = ['megacredits', 'steel', 'titanium', 'plants', 'energy', 'heat'] a
 const EXPANSIONS = ['corpera', 'prelude', 'prelude2', 'venus', 'colonies', 'turmoil', 'promo', 'draft'];
 const BOARDS = [
   'tharsis', 'hellas', 'elysium', 'arabia terra', 'vastitas borealis', 'amazonis planitia',
-  'terra cimmeria', 'utopia planitia',
+  't. cimmeria', 'utopia planitia',
 ];
 const PHASES = [
   'initial_drafting', 'preludes', 'ceos', 'research', 'drafting', 'action', 'production',

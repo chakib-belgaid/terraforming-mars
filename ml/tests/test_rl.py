@@ -181,3 +181,18 @@ def test_draft_mix_covers_every_table_size():
     sizes = (2, 3, 4, 5)
     tables = {(sizes[w % len(sizes)], _worker_drafts(w, len(sizes))) for w in range(20)}
     assert tables == {(size, draft) for size in sizes for draft in (True, False)}
+
+
+@pytest.mark.parametrize("sizes,n_opponents", [((2, 3, 4, 5), 4), ((2, 3, 4, 5), 6), ((2,), 4), ((2, 3, 4, 5), 3)])
+def test_draft_mix_covers_every_size_and_opponent(sizes, n_opponents):
+    n_workers = 2 * len(sizes) * n_opponents
+    combos = {
+        (
+            sizes[w % len(sizes)],
+            (w // len(sizes) + w % len(sizes)) % n_opponents,
+            _worker_drafts(w, len(sizes), n_opponents),
+        )
+        for w in range(n_workers)
+    }
+    expected = {(s, o, d) for s in sizes for o in range(n_opponents) for d in (True, False)}
+    assert combos == expected

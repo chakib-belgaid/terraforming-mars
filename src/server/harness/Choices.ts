@@ -427,10 +427,14 @@ function expandAnd(input: AndOptions, player: IPlayer, limits: ChoiceLimits): Ar
   for (const choices of expanded) {
     combos = combos.flatMap((combo) => choices.map((choice) => [...combo, choice]));
   }
-  return combos.map((combo) => ({
-    label: combo.map((choice) => choice.label).join(' + '),
-    response: {type: 'and', responses: combo.map((choice) => choice.response as InputResponse)},
-  }));
+  return combos.map((combo) => {
+    const meta = combo.reduce<ChoiceMeta | undefined>((acc, choice) => mergeMeta(acc, choice.meta), undefined);
+    return {
+      label: combo.map((choice) => choice.label).join(' + '),
+      response: {type: 'and', responses: combo.map((choice) => choice.response as InputResponse)},
+      ...(meta === undefined ? {} : {meta}),
+    };
+  });
 }
 
 function amountsResponse(values: ReadonlyArray<number>): InputResponse {

@@ -1,4 +1,5 @@
 import {expect} from 'chai';
+import {BoardName} from '@/common/boards/BoardName';
 import {Color} from '@/common/Color';
 import {CardName} from '@/common/cards/CardName';
 import {Tag} from '@/common/cards/Tag';
@@ -142,5 +143,12 @@ describe('Encoder', () => {
     expect(inputs.prompt.type).eq('int32');
     expect(Array.from(inputs.prompt.data)).deep.eq([2]);
     expect(Array.from(inputs.choice_mask.data)).deep.eq([1, 1]);
+  });
+
+  it('matches Terra Cimmeria BoardName in its dedicated board slot rather than other', () => {
+    const state = encodeState(TABLE, {...OBSERVATION, boardName: BoardName.TERRA_CIMMERIA});
+    const boardOneHot = Array.from(state.globals.data.slice(GLOBAL_FEATURES - 9));
+    expect(boardOneHot[6]).eq(1);
+    expect(boardOneHot[8]).eq(0);
   });
 });

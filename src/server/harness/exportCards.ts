@@ -188,7 +188,7 @@ function record(card: ICard, module: string, kind: CardRecord['kind']): CardReco
     victoryPointsKind = 'special';
   } else if (typeof vp === 'object') {
     victoryPointsKind = vp.resourcesHere !== undefined ? 'resources' : vp.tag !== undefined ? 'tags' : 'other';
-    vpPer = 1 / (vp.per ?? 1);
+    vpPer = (vp.each ?? 1) / (vp.per ?? 1);
     if (vp.tag !== undefined) {
       vpTag = vp.tag;
     }

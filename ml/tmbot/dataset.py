@@ -93,7 +93,7 @@ def samples(
     """Yields `(decision, choice, outcome)` for every decision of every finished game in `paths`.
 
     When the log recorded the model's own outcome estimates (self-play logs), `outcome["advantage"]`
-    is the `gae` estimate with `lam` (or an equal blend of `gae(lam)` and `gae(lam_long)` for
+    is the `gae` estimate with `lam` (or a 75/25 blend of `gae(lam)` and `gae(lam_long)` for
     multi-horizon credit assignment) over each player's decisions; otherwise it is 0. Decisions of
     abandoned games, and decisions logged without an observation, are skipped.
     """

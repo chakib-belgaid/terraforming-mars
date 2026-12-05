@@ -9,6 +9,13 @@ import {expand} from '@/server/harness/Choices';
 import {observe} from '@/server/harness/Observation';
 import {Color} from '@/common/Color';
 import {Phase} from '@/common/Phase';
+import {TileType} from '@/common/TileType';
+import {Asteroid} from '@/server/cards/base/Asteroid';
+import {EarthCatapult} from '@/server/cards/base/EarthCatapult';
+import {Fish} from '@/server/cards/base/Fish';
+import {LargeConvoy} from '@/server/cards/base/LargeConvoy';
+import {Sponsors} from '@/server/cards/base/Sponsors';
+import {Helion} from '@/server/cards/corporation/Helion';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {Player} from '@/server/Player';
@@ -387,5 +394,274 @@ describe('BotDriver', () => {
     expect(player.megaCredits).eq(27);
     expect(player.cardsInHand.length).eq(2);
     expect(player.tableau.length).eq(0);
+  });
+
+  it('skips lookahead on mid-action deferred OrOptions instead of replaying against the top-level menu', async () => {
+    const [game, player] = testGame(2);
+    game.generation = 5;
+    game.phase = Phase.ACTION;
+    player.megaCredits = 0;
+    player.heat = 8;
+    player.playedCards.push(new Fish());
+    const orInput = new LargeConvoy().bespokePlay(player);
+    expect(orInput).is.not.undefined;
+    player.setWaitingFor(orInput!, () => {});
+    const choices = expand(orInput!, player);
+    let scoreCalls = 0;
+    const model: IModel = {
+      description: 'mid-action guard test model',
+      name: 'mid-action-guard',
+      async choose(): Promise<number> {
+        return 1;
+      },
+      async score(): Promise<ModelScore> {
+        scoreCalls++;
+        throw new Error('score should not be called for a mid-action OrOptions');
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Select one option',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input: orInput!, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(1);
+    expect(scoreCalls).eq(0);
+  });
+
+  it('does not evaluate half-resolved deferred actions or trigger spurious 2-ply on them', async () => {
+    const [game, player, opp] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.actionsTakenThisRound = 1;
+    player.megaCredits = 18;
+    player.heat = 8;
+    opp.plants = 3;
+    player.cardsInHand = [new Asteroid()];
+    player.takeAction();
+    const input = player.getWaitingFor()!;
+    const choices = expand(input, player);
+    const aqIdx = choices.findIndex((c) => c.label.includes('Aquifer'));
+    const astIdx = choices.findIndex((c) => c.label.includes('Asteroid ['));
+    const endIdx = choices.findIndex((c) => c.label === 'End Turn');
+    expect(aqIdx).is.greaterThanOrEqual(0);
+    expect(astIdx).is.greaterThanOrEqual(0);
+    expect(endIdx).is.greaterThanOrEqual(0);
+
+    const evaluatedStates: Array<{mc: number, temp: number, prompt: string}> = [];
+    const model: IModel = {
+      description: 'half-resolved guard test model',
+      name: 'half-resolved-guard',
+      async choose(): Promise<number> {
+        return aqIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        if (decision.choices.length === choices.length) {
+          logits[aqIdx] = 0.05;
+          logits[astIdx] = 0.02;
+          logits[endIdx] = 0.0;
+        } else {
+          logits.fill(0);
+          evaluatedStates.push({
+            mc: decision.observation.players[0].stock.megacredits,
+            temp: decision.observation.temperature,
+            prompt: decision.prompt,
+          });
+        }
+        const p = decision.observation.players[0];
+        const winLogit = (p.terraformRating - 20) + p.stock.megacredits * 0.1;
+        return {logits, value: new Float32Array([winLogit, 0, winLogit])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your next action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(aqIdx);
+    // Only End Turn resolves cleanly without pausing on a deferred input; Aquifer and Asteroid stay prior-only.
+    expect(evaluatedStates).deep.eq([{mc: 18, temp: -30, prompt: 'Take your next action'}]);
+  });
+
+  it('does not evaluate Helion funding an award before payment resolves', async () => {
+    const [game, player] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.playedCards.push(new Helion());
+    player.canUseHeatAsMegaCredits = true;
+    player.megaCredits = 10;
+    player.heat = 4;
+    player.takeAction();
+    const input = player.getWaitingFor()!;
+    const choices = expand(input, player);
+    const awardIdx = choices.findIndex((c) => c.label.startsWith('Fund an award'));
+    const passIdx = choices.findIndex((c) => c.label === 'Pass for this generation');
+    expect(awardIdx).is.greaterThanOrEqual(0);
+    expect(passIdx).is.greaterThanOrEqual(0);
+
+    const evaluatedFundedCounts: Array<number | undefined> = [];
+    const model: IModel = {
+      description: 'helion award guard test model',
+      name: 'helion-award-guard',
+      async choose(): Promise<number> {
+        return passIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        if (decision.choices.length === choices.length) {
+          logits[awardIdx] = 0.0;
+          logits[passIdx] = 0.05;
+        } else {
+          logits[0] = 0;
+          evaluatedFundedCounts.push(decision.observation.awardFundedCount);
+        }
+        const funded = decision.observation.awardFundedCount ?? 0;
+        return {logits, value: new Float32Array([funded * 3, 0, funded * 3])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input, choices}, {...DEFAULT_LOOKAHEAD, depth: 1});
+
+    expect(picked).eq(passIdx);
+    expect(evaluatedFundedCounts).deep.eq([0]);
+  });
+
+  it('keeps Pass v1 in 2-ply lookahead instead of dropping it when two other moves have 2-ply rollouts', async () => {
+    const [game, player] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    player.megaCredits = 10;
+    player.heat = 8;
+    player.cardsInHand = [new Sponsors()];
+    player.takeAction();
+    const input = player.getWaitingFor()!;
+    const choices = expand(input, player);
+    const passIdx = choices.findIndex((c) => c.label === 'Pass for this generation');
+    const heatIdx = choices.findIndex((c) => c.label === 'Convert 8 heat into temperature');
+    const spIdx = choices.findIndex((c) => c.label.includes('Sponsors'));
+
+    const model: IModel = {
+      description: 'pass-vs-2ply test model',
+      name: 'pass-vs-2ply',
+      async choose(): Promise<number> {
+        return passIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        if (decision.choices.length === choices.length) {
+          logits[passIdx] = 0.05;
+          logits[heatIdx] = 0.0;
+          logits[spIdx] = 0.0;
+        } else {
+          decision.choices.forEach((c, i) => {
+            if (c.label.includes('Sponsors') || c.label.includes('Convert 8 heat') || c.label === 'End Turn') {
+              logits[i] = 0;
+            }
+          });
+        }
+        const p = decision.observation.players[0];
+        const winLogit = p.passed ? -2.0 : ((p.terraformRating - 20) + p.production.megacredits) * 1.5;
+        return {logits, value: new Float32Array([winLogit, 0, winLogit])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(spIdx);
+  });
+
+  it('does not let a losing ply-2 terminal choice override a better non-terminal ply-2 choice', async () => {
+    const [game, player, opp] = testGame(2);
+    game.generation = 10;
+    game.phase = Phase.ACTION;
+    (game as unknown as {temperature: number, oxygenLevel: number}).temperature = 8;
+    (game as unknown as {oxygenLevel: number}).oxygenLevel = 14;
+    for (const s of game.board.getAvailableSpacesForOcean(player).slice(0, 9)) {
+      game.simpleAddTile(player, s, {tileType: TileType.OCEAN});
+    }
+    opp.terraformRating = 31;
+    player.terraformRating = 28;
+    game.playerHasPassed(opp);
+    player.megaCredits = 100;
+    player.cardsInHand = [new EarthCatapult(), new Sponsors()];
+    player.takeAction();
+    const input = player.getWaitingFor()!;
+    const choices = expand(input, player);
+    const ecIdx = choices.findIndex((c) => c.label.includes('Earth Catapult'));
+    const spIdx = choices.findIndex((c) => c.label.includes('Sponsors'));
+
+    const model: IModel = {
+      description: 'ply2-terminal-max test model',
+      name: 'ply2-terminal-max',
+      async choose(): Promise<number> {
+        return ecIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        const hasEC = decision.observation.players[0].tableau.some((c) => c.name === 'Earth Catapult');
+        const hasSp = decision.observation.players[0].tableau.some((c) => c.name === 'Sponsors');
+        decision.choices.forEach((c, i) => {
+          if (c.label.includes('Earth Catapult')) {
+            logits[i] = 0.3;
+          } else if (c.label.includes('Sponsors')) {
+            logits[i] = 0.0;
+          } else if (c.label === 'Pass for this generation') {
+            logits[i] = (hasEC && !hasSp) ? -1.0 : -10;
+          }
+        });
+        const winLogit = hasEC ? 2.5 : (hasSp ? 0.0 : 1.0);
+        return {logits, value: new Float32Array([winLogit, 0, winLogit])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked = await chooseWithLookahead(model, decision, {game, player, input, choices}, DEFAULT_LOOKAHEAD);
+
+    expect(picked).eq(ecIdx);
   });
 });

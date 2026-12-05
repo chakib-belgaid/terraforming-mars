@@ -59,8 +59,9 @@ function softmax(logits: Float32Array, n: number): Float64Array {
 }
 
 async function main() {
-  const modelDir = process.argv[2] ?? 'ml/models/v2-ppo-full';
-  const useLookahead = process.argv.includes('--lookahead');
+  const args = process.argv.slice(2);
+  const useLookahead = args.includes('--lookahead');
+  const modelDir = args.find((arg) => !arg.startsWith('--')) ?? 'ml/models/v2-ppo-full';
   const dbPath = 'db/game.db';
   const gameIds = ['gf550c2943074', 'g1e84cc1c87bb', 'g8172b0755bad'];
 
@@ -88,8 +89,7 @@ async function main() {
     for (let idx = 0; idx < parsed.length; idx++) {
       let game: Game;
       try {
-        game = Game.deserialize(structuredClone(parsed[idx].data));
-        game.ephemeral = true;
+        game = Game.deserialize(structuredClone(parsed[idx].data), true);
       } catch {
         continue;
       }

@@ -2,6 +2,8 @@ import {Phase} from '@/common/Phase';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {PlayerInput} from '@/server/PlayerInput';
+import {OrOptions} from '@/server/inputs/OrOptions';
 import {expand, titleText} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {describeSpaces, observe} from '@/server/harness/Observation';
@@ -129,12 +131,60 @@ async function evaluateState(model: IModel, game: IGame, player: IPlayer): Promi
   return compositeValue(value);
 }
 
+/* True when `input` is `player`'s top-level action menu in `Phase.ACTION`, with no queued deferred actions. */
+function isTopLevelActionInput(game: IGame, player: IPlayer, input: PlayerInput | undefined): input is OrOptions {
+  if (
+    input === undefined ||
+    input.optional ||
+    game.phase !== Phase.ACTION ||
+    game.deferredActions.length > 0 ||
+    game.activePlayer !== player ||
+    input !== player.getWaitingFor() ||
+    !(input instanceof OrOptions)
+  ) {
+    return false;
+  }
+  const title = titleText(input.title);
+  return title === 'Take your first action' || title === 'Take your next action';
+}
+
+/* True when a deserialized input matches the live input's structure, guarding against index drift. */
+function inputsMatch(a: PlayerInput | undefined, b: PlayerInput): boolean {
+  if (a === undefined || a.type !== b.type || titleText(a.title) !== titleText(b.title)) {
+    return false;
+  }
+  if (a instanceof OrOptions && b instanceof OrOptions) {
+    return a.options.length === b.options.length &&
+      a.options.every((opt, i) => opt.type === b.options[i].type && titleText(opt.title) === titleText(b.options[i].title));
+  }
+  return true;
+}
+
+/* True when `actor`'s simulated action completed cleanly in `Phase.ACTION` with no pending deferred input for any player. */
+function isResolvedActionState(game: IGame, actor: IPlayer, beforeActionsThisGame: number): boolean {
+  if (
+    game.phase !== Phase.ACTION ||
+    game.deferredActions.length > 0 ||
+    actor.actionsTakenThisGame <= beforeActionsThisGame ||
+    !isTopLevelActionInput(game, game.activePlayer, game.activePlayer.getWaitingFor())
+  ) {
+    return false;
+  }
+  return game.players.every((p) => {
+    if (p === game.activePlayer) {
+      return true;
+    }
+    const waiting = p.getWaitingFor();
+    return waiting === undefined || waiting.optional === true;
+  });
+}
+
 /**
  * Picks a choice by combining the policy prior with selective 1-ply value-head lookahead.
  *
  * Only runs when the policy is uncertain (`p_max < maxTopProb`) and simulates only complete,
  * deterministic top-K candidates in isolated ephemeral clones. Candidates that draw hidden cards
- * are never peeked at (their value delta stays 0).
+ * or pause on follow-up deferred inputs are never evaluated mid-action (their value delta stays 0).
  */
 export async function chooseWithLookahead(
   model: IModel,
@@ -146,9 +196,7 @@ export async function chooseWithLookahead(
   if (
     model.score === undefined ||
     n < 2 ||
-    context.game.phase !== Phase.ACTION ||
-    context.game.deferredActions.length > 0 ||
-    context.input !== context.player.getWaitingFor()
+    !isTopLevelActionInput(context.game, context.player, context.input)
   ) {
     return model.choose(decision);
   }
@@ -178,13 +226,17 @@ export async function chooseWithLookahead(
   const v0 = compositeValue(value);
   const snapshot = context.game.serialize();
   const beforeDeckSize = context.game.projectDeck.drawPile.length;
+  const beforePreludeDeckSize = context.game.preludeDeck.drawPile.length;
   const beforeHandSize = context.player.cardsInHand.length;
+  const beforeActionsThisGame = context.player.actionsTakenThisGame;
+  const beforeActionsThisRound = context.player.actionsTakenThisRound;
 
   type EvalEntry = {
     idx: number;
     priorLog: number;
     v1?: number;
     v2?: number;
+    turnEnded?: boolean;
     terminalDelta?: number;
   };
   const entries: Array<EvalEntry> = [];
@@ -200,25 +252,25 @@ export async function chooseWithLookahead(
     try {
       const clone = Game.deserialize(structuredClone(snapshot), true);
       const clonedPlayer = clone.players.find((p) => p.id === context.player.id);
-      if (clonedPlayer !== undefined && clonedPlayer.getWaitingFor()?.type === context.input.type) {
+      if (clonedPlayer !== undefined && inputsMatch(clonedPlayer.getWaitingFor(), context.input)) {
         resetTableauCardState(clonedPlayer);
         clonedPlayer.process(response);
         // Never peek at newly drawn hidden cards: only score deterministic transitions.
         const drewHidden =
           clone.projectDeck.drawPile.length !== beforeDeckSize ||
+          clone.preludeDeck.drawPile.length !== beforePreludeDeckSize ||
           clonedPlayer.cardsInHand.length > beforeHandSize;
         if (!drewHidden) {
           if (clone.phase === Phase.END) {
             entry.terminalDelta = terminalCompositeReward(clone, clonedPlayer) - v0;
-          } else if (clone.phase === Phase.ACTION && clone.deferredActions.length === 0) {
+          } else if (isResolvedActionState(clone, clonedPlayer, beforeActionsThisGame)) {
             const depth = config.depth ?? 1;
             const nextInput = clonedPlayer.getWaitingFor();
-            const canSecondPly =
-              depth >= 2 &&
-              nextInput !== undefined &&
-              !nextInput.optional &&
-              clonedPlayer.actionsTakenThisRound === 1;
-            if (canSecondPly) {
+            const sameTurn =
+              clone.activePlayer === clonedPlayer &&
+              clonedPlayer.actionsTakenThisRound === beforeActionsThisRound + 1 &&
+              isTopLevelActionInput(clone, clonedPlayer, nextInput);
+            if (depth >= 2 && sameTurn && nextInput !== undefined) {
               resetTableauCardState(clonedPlayer);
               const nextChoices = expand(nextInput, clonedPlayer);
               const nextDecision: BotDecision = {
@@ -249,7 +301,9 @@ export async function chooseWithLookahead(
               let bestTerminalV2 = -Infinity;
               const snap2 = clone.serialize();
               const deckAfter1 = clone.projectDeck.drawPile.length;
+              const preludeDeckAfter1 = clone.preludeDeck.drawPile.length;
               const handAfter1 = clonedPlayer.cardsInHand.length;
+              const actionsAfter1 = clonedPlayer.actionsTakenThisGame;
               for (const j of nextCandidates) {
                 const resp2 = nextChoices[j].response;
                 if (resp2 === undefined) {
@@ -258,13 +312,14 @@ export async function chooseWithLookahead(
                 try {
                   const clone2 = Game.deserialize(structuredClone(snap2), true);
                   const p2 = clone2.players.find((p) => p.id === context.player.id);
-                  if (p2 === undefined || p2.getWaitingFor()?.type !== nextInput.type) {
+                  if (p2 === undefined || !inputsMatch(p2.getWaitingFor(), nextInput)) {
                     continue;
                   }
                   resetTableauCardState(p2);
                   p2.process(resp2);
                   const drew2 =
                     clone2.projectDeck.drawPile.length !== deckAfter1 ||
+                    clone2.preludeDeck.drawPile.length !== preludeDeckAfter1 ||
                     p2.cardsInHand.length > handAfter1;
                   if (drew2) {
                     continue;
@@ -274,7 +329,7 @@ export async function chooseWithLookahead(
                     if (tv > bestTerminalV2) {
                       bestTerminalV2 = tv;
                     }
-                  } else if (clone2.phase === Phase.ACTION && clone2.deferredActions.length === 0) {
+                  } else if (isResolvedActionState(clone2, p2, actionsAfter1)) {
                     const v2 = await evaluateState(model, clone2, p2);
                     if (v2 > bestV2) {
                       bestV2 = v2;
@@ -285,7 +340,7 @@ export async function chooseWithLookahead(
                 }
               }
 
-              if (bestTerminalV2 > -Infinity) {
+              if (bestTerminalV2 > -Infinity && bestTerminalV2 >= bestV2) {
                 entry.terminalDelta = bestTerminalV2 - v0;
               } else if (bestV2 > -Infinity) {
                 entry.v2 = bestV2;
@@ -293,6 +348,7 @@ export async function chooseWithLookahead(
             } else {
               // Only compare states in the same ACTION phase to avoid cross-phase value-head bias.
               entry.v1 = await evaluateState(model, clone, clonedPlayer);
+              entry.turnEnded = !sameTurn;
             }
           }
         }
@@ -304,15 +360,25 @@ export async function chooseWithLookahead(
   }
 
   // Only apply 2-ply comparison when at least two candidates have valid 2-ply states (apples-to-apples),
-  // and zero-center non-terminal deterministic deltas so non-drawing actions never bias against card draw.
+  // while retaining ply-1 values of turn-ending moves (Pass / End Turn) that already sit at turn-end.
+  // Zero-center non-terminal deterministic deltas so non-drawing actions never bias against card draw.
   const v2Entries = entries.filter((e) => e.terminalDelta === undefined && e.v2 !== undefined);
   const useV2 = v2Entries.length >= 2;
+  const nonTerminalValue = (e: EvalEntry): number | undefined => {
+    if (!useV2) {
+      return e.v1;
+    }
+    if (e.v2 !== undefined) {
+      return 0.3 * (e.v1 ?? e.v2) + 0.7 * e.v2;
+    }
+    return e.turnEnded ? e.v1 : undefined;
+  };
   const nonTerminalVals: Array<number> = [];
   for (const e of entries) {
     if (e.terminalDelta !== undefined) {
       continue;
     }
-    const v = useV2 ? (e.v2 !== undefined ? 0.3 * (e.v1 ?? e.v2) + 0.7 * e.v2 : undefined) : e.v1;
+    const v = nonTerminalValue(e);
     if (v !== undefined) {
       nonTerminalVals.push(v);
     }
@@ -330,9 +396,7 @@ export async function chooseWithLookahead(
       // Exact game-ending VP scores carry no value-head bootstrap error.
       score += terminalWeight * e.terminalDelta;
     } else if (meanNonTerminal !== undefined) {
-      const val = useV2 ?
-        (e.v2 !== undefined ? 0.3 * (e.v1 ?? e.v2) + 0.7 * e.v2 : undefined) :
-        e.v1;
+      const val = nonTerminalValue(e);
       if (val !== undefined) {
         score += config.valueWeight * (val - meanNonTerminal);
       }

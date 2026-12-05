@@ -167,12 +167,12 @@ def train(
     if normalize_advantages and "advantage" in train_data.arrays:
         if "policy_mask" in train_data.arrays:
             on_pol = train_data.arrays["policy_mask"] > 0.5
+            raw_std = float(train_data.arrays["advantage"][on_pol].std()) if on_pol.any() else 1.0
             normed = train_data.arrays["advantage"].copy()
             normed[on_pol] = normalize_advantages_by_players(
                 train_data.arrays["advantage"][on_pol], train_data.arrays["state_globals"][on_pol],
             )
             train_data.arrays["advantage"] = normed
-            raw_std = float(train_data.arrays["advantage"][on_pol].std()) if on_pol.any() else 1.0
         else:
             raw_std = float(train_data.arrays["advantage"].std()) or 1.0
             train_data.arrays["advantage"] = normalize_advantages_by_players(
