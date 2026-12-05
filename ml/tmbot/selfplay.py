@@ -4,8 +4,8 @@
         --opponent self --out runs/raw/selfplay.jsonl.gz
 
 Logs use the harness format, with each decision also carrying `value` (the model's composite
-expected outcome matching `tmbot.dataset.composite_reward`) and `logp` (the model's
-log-probability of the chosen action at temperature 1, for clipped PPO updates).
+expected outcome matching `tmbot.dataset.composite_reward`) and `logp` (the behavior policy's
+log-probability of the chosen action at `temperature`, or untempered when `temperature <= 0`).
 """
 
 from __future__ import annotations
@@ -29,17 +29,20 @@ from tmbot.play import opponent_seat, seatings
 def sample_choice(logits: np.ndarray, temperature: float, rng: np.random.Generator) -> tuple[int, float]:
     """Samples a choice from `softmax(logits / temperature)`, or takes the argmax at temperature 0.
 
-    The log-probability returned is the model's own, at temperature 1, whatever `temperature` sampled the
-    choice: training compares it with the untempered policy, so the PPO ratio starts at 1.
+    When `temperature > 0`, returns the exact behavior policy log-probability at `temperature` so
+    PPO training with matching `policy_temperature` starts at ratio 1 with zero off-policy bias.
+    When `temperature <= 0` (greedy), returns the untempered log-probability.
     """
     z = logits - logits.max()
-    log_probs = z - np.log(np.exp(z).sum())
     if temperature <= 0:
+        log_probs = z - np.log(np.exp(z).sum())
         choice = int(np.argmax(logits))
-    else:
-        zt = z / temperature
-        p = np.exp(zt - np.log(np.exp(zt).sum()))
-        choice = int(rng.choice(len(p), p=p))
+        return choice, float(log_probs[choice])
+    zt = z / temperature
+    log_probs = zt - np.log(np.exp(zt).sum())
+    p = np.exp(log_probs)
+    p /= p.sum()
+    choice = int(rng.choice(len(p), p=p))
     return choice, float(log_probs[choice])
 
 

@@ -19,93 +19,216 @@ Each iteration:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from tmbot.cards import CardTable
+from tmbot.cards import CardTable, refresh_cards
 from tmbot.dataset import build
-from tmbot.play import evaluate
+from tmbot.harness import REPO_ROOT
+from tmbot.play import EVAL_SEED, evaluate
 from tmbot.train import train
 
 SELFPLAY_SEED = 10_000_000
 OPPONENTS = ("self", "heuristic", "heuristic:4")
+ITER_DIR_RE = re.compile(r"^iter-(\d+)$")
 
 
-def _worker_game_counts(games: int, workers: int, players: Sequence[int]) -> list[int]:
-    """Allocates `games` across `workers`, scaling larger tables up to balance decision counts."""
-    weights = [1.0 + 0.4 * max(0, players[w % len(players)] - 2) for w in range(workers)]
-    total_w = sum(weights)
-    counts = [max(1, round(games * w / total_w)) for w in weights]
-    # Trim or pad so the total stays close to `games` while keeping every worker active when games >= workers.
-    if games < workers:
-        return [1 if w < games else 0 for w in range(workers)]
-    diff = games - sum(counts)
-    idx = 0
-    while diff != 0:
-        w = idx % workers
-        if diff > 0:
-            counts[w] += 1
-            diff -= 1
-        elif counts[w] > 1:
-            counts[w] -= 1
-            diff += 1
-        idx += 1
-    return counts
+@dataclass(frozen=True)
+class RolloutJob:
+    """One self-play subprocess unit with explicit table size, opponent, draft mode, game count, and seed."""
+
+    players: int
+    opponent: str
+    draft: bool
+    games: int
+    seed: int
 
 
-def _worker_drafts(worker: int, sizes: int, opponents: int = 1) -> bool:
-    """Whether `worker` plays with the draft under `--draft-mix`.
+def _size_weight(size: int) -> float:
+    return 1.0 + 0.4 * max(0, size - 2)
 
-    Workers take the table sizes in turn, so each size's workers alternate draft and no draft.
-    When `opponents` is even, the parity flips after each full pass through the opponents so
-    each `(table_size, opponent)` pair sees both draft and no draft.
+
+def plan_rollout_jobs(
+    games: int,
+    workers: int,
+    first_seed: int,
+    opponents: Sequence[str] = OPPONENTS,
+    players: Sequence[int] = (2,),
+    draft: bool = False,
+    draft_mix: bool = False,
+) -> list[RolloutJob]:
+    """Allocates `games` cleanly across every `(players, opponent, draft)` cell with balanced quotas.
+
+    - Scales larger tables up by `_size_weight(size)` to balance decision counts across 2p..5p.
+    - Under `draft_mix=True`, every `(players, opponent)` cell gets both draft and no-draft with
+      counts differing by at most 1 game (when `games` covers all cells), independent of `workers`
+      or opponent-list parity.
+    - When fewer cells exist than `workers`, subdivides the largest cells so all workers stay busy.
     """
-    round_ = worker // sizes
-    if opponents > 0 and opponents % 2 == 0:
-        return ((round_ // opponents) + round_) % 2 == 0
-    return round_ % 2 == 0
+    if games <= 0:
+        return []
+    draft_modes: tuple[bool, ...] = (True, False) if draft_mix else (draft,)
+    # Alternate (True, False) vs (False, True) across (size, opponent) cells so remainder tie-breaks
+    # stay 50/50 globally as well as per cell.
+    cells: list[tuple[int, str, bool]] = []
+    for o_idx, opp in enumerate(opponents):
+        for s_idx, size in enumerate(players):
+            modes = draft_modes if (s_idx + o_idx) % 2 == 0 else tuple(reversed(draft_modes))
+            for d in modes:
+                cells.append((size, opp, d))
+
+    if games < len(cells):
+        # Small-game case (e.g. smoke tests): span table sizes first, then draft modes, then opponents.
+        small_cells: list[tuple[int, str, bool]] = []
+        for opp in opponents:
+            for d in draft_modes:
+                for size in players:
+                    small_cells.append((size, opp, d))
+        counts = [1] * games
+        selected = small_cells[:games]
+    else:
+        selected = cells
+        weights = [_size_weight(size) for size, _, _ in selected]
+        total_w = sum(weights)
+        rem = games - len(selected)
+        exact = [rem * w / total_w for w in weights]
+        floors = [int(x) for x in exact]
+        leftover = rem - sum(floors)
+        order = sorted(range(len(selected)), key=lambda i: (-(exact[i] - floors[i]), i))
+        for i in order[:leftover]:
+            floors[i] += 1
+        counts = [1 + f for f in floors]
+
+    # Subdivide large cells when there are fewer cells than workers so CPUs stay utilized.
+    specs: list[list[Any]] = [
+        [size, opp, d, count] for (size, opp, d), count in zip(selected, counts) if count > 0
+    ]
+    target_jobs = min(max(1, workers), games)
+    while len(specs) < target_jobs:
+        largest = max(range(len(specs)), key=lambda i: (specs[i][3], specs[i][0]))
+        if specs[largest][3] < 2:
+            break
+        size, opp, d, count = specs.pop(largest)
+        first_half = count // 2
+        specs.append([size, opp, d, first_half])
+        specs.append([size, opp, d, count - first_half])
+
+    jobs: list[RolloutJob] = []
+    seed = first_seed
+    for size, opp, d, count in specs:
+        jobs.append(RolloutJob(players=size, opponent=opp, draft=d, games=count, seed=seed))
+        seed += count
+    return jobs
+
+
+def rollout_coverage_summary(jobs: Sequence[RolloutJob]) -> dict[str, Any]:
+    """Summarizes planned rollout games by `(players, draft)` and by opponent label."""
+    by_size_draft: dict[str, int] = {}
+    by_opponent: dict[str, int] = {}
+    for job in jobs:
+        sd_key = f"{job.players}p_{'draft' if job.draft else 'nodraft'}"
+        by_size_draft[sd_key] = by_size_draft.get(sd_key, 0) + job.games
+        by_opponent[job.opponent] = by_opponent.get(job.opponent, 0) + job.games
+    return {
+        "total_games": sum(job.games for job in jobs),
+        "jobs": len(jobs),
+        "by_size_draft": dict(sorted(by_size_draft.items())),
+        "by_opponent": dict(sorted(by_opponent.items())),
+    }
+
+
+def _opponent_label(opponent: str) -> str:
+    if opponent.startswith("model:"):
+        return Path(opponent[len("model:"):]).name
+    if opponent.startswith("onnx:"):
+        return "onnx_" + Path(opponent[len("onnx:"):]).name
+    return opponent.replace(":", "")
 
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
              draft: bool = False, boards: Sequence[str] = ("tharsis",), draft_mix: bool = False) -> list[Path]:
-    """Plays `games` games in `workers` processes, cycling through `opponents` and table sizes `players`,
-    with the games taking `boards` in turn; returns the logs."""
+    """Plays `games` games across a pool of up to `workers` processes with balanced `(players, opponent, draft)`
+    quotas, with the games taking `boards` in turn; returns the logs in deterministic seed order."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    counts = _worker_game_counts(games, workers, players)
-    processes, paths = [], []
-    seed = first_seed
-    for worker, count in enumerate(counts):
-        if count <= 0:
+    jobs = plan_rollout_jobs(games, workers, first_seed, opponents, players, draft, draft_mix)
+    summary = rollout_coverage_summary(jobs)
+    print(f"rollout plan: {summary}", flush=True)
+
+    path_by_seed: dict[int, Path] = {}
+    for job in jobs:
+        label = _opponent_label(job.opponent)
+        mode = "d" if job.draft else "nd"
+        path_by_seed[job.seed] = out_dir / f"selfplay-{job.seed:08d}-{label}-{job.players}p-{mode}.jsonl.gz"
+
+    def _run_job(job: RolloutJob) -> tuple[int, Path]:
+        path = path_by_seed[job.seed]
+        proc = subprocess.Popen([
+            sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(job.games),
+            "--seed", str(job.seed), "--opponent", job.opponent, "--out", str(path), "--temperature", str(temperature),
+            "--expansions", expansions, "--players", str(job.players), "--boards", ",".join(boards),
+            *(["--draft"] if job.draft else []),
+        ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        _, errors = proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"self-play worker failed ({job}):\n{errors}")
+        return job.seed, path
+
+    # Schedule longest estimated jobs first (LPT) to reduce straggler tail latency.
+    launch_order = sorted(jobs, key=lambda j: (-(j.games * j.players), j.seed))
+    max_workers = max(1, min(workers, len(launch_order))) if launch_order else 1
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_run_job, job) for job in launch_order]
+        try:
+            for fut in as_completed(futures):
+                fut.result()
+        except Exception:
+            for fut in futures:
+                fut.cancel()
+            raise
+
+    return [path_by_seed[job.seed] for job in jobs]
+
+
+def discover_completed_iterations(out: Path) -> list[int]:
+    """Returns sorted iteration indices in `out` that have completed checkpoints on disk."""
+    if not out.exists():
+        return []
+    found: list[int] = []
+    for entry in out.iterdir():
+        if not entry.is_dir():
             continue
-        # Each table size gets an equal share of workers, and its workers face different opponents.
-        size = players[worker % len(players)]
-        opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
-        use_draft = _worker_drafts(worker, len(players), len(opponents)) if draft_mix else draft
-        if opponent.startswith("model:"):
-            label = Path(opponent[len("model:"):]).name
-        elif opponent.startswith("onnx:"):
-            label = "onnx_" + Path(opponent[len("onnx:"):]).name
-        else:
-            label = opponent.replace(":", "")
-        path = out_dir / f"selfplay-{seed:08d}-{label}-{size}p.jsonl.gz"
-        processes.append(subprocess.Popen([
-            sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
-            "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
-            "--expansions", expansions, "--players", str(size), "--boards", ",".join(boards),
-            *(["--draft"] if use_draft else []),
-        ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
-        paths.append(path)
-        seed += count
-    for process in processes:
-        _, errors = process.communicate()
-        if process.returncode != 0:
-            raise RuntimeError(f"self-play worker failed:\n{errors}")
-    return paths
+        match = ITER_DIR_RE.match(entry.name)
+        if (
+            match
+            and (entry / "model.safetensors").exists()
+            and (entry / "config.json").exists()
+            and (entry / "cards.json").exists()
+        ):
+            found.append(int(match.group(1)))
+    return sorted(found)
+
+
+def _git_commit() -> str | None:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, check=True, capture_output=True, text=True,
+        )
+        return res.stdout.strip()
+    except Exception:
+        return None
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def evaluate_tables(model_dir: Path, games: int, players: Sequence[int], opponent: str = "heuristic",
@@ -170,31 +293,110 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         draft: bool = False, boards: Sequence[str] = ("tharsis",), backend: str = "mlx",
         ppo_clip: float = 0.2, entropy_coef: float = 0.01, value_replay: int = 2,
         batch_size: int = 256, lam_long: float | None = None,
-        extra_opponents: Sequence[str] = (), draft_mix: bool = False) -> list[dict[str, float]]:
+        extra_opponents: Sequence[str] = (), draft_mix: bool = False,
+        resume: bool = False, refresh_cards_on_init: bool = False,
+        eval_seed: int = EVAL_SEED, rotate_eval_seeds: bool = False,
+        amp: bool = True) -> list[dict[str, Any]]:
     """Runs the loop. With `league`, earlier checkpoints (plus the start anchor and any
     `extra_opponents`) join the opponents, and each new model is also scored head to head against
-    the run's starting model."""
+    the run's starting model.
+
+    Refuses to overwrite an existing `out` directory unless `resume=True`, in which case training
+    continues from the highest completed `iter-NN` checkpoint and recovers prior shard dirs.
+    """
     fine_tune = trainer(backend)
-    out.mkdir(parents=True, exist_ok=True)
+    out = Path(out)
     history_path = out / "history.jsonl"
-    current = out / "iter-00"
-    if not current.exists():
-        shutil.copytree(init, current)
-    history = []
-    start = current
-    table = {"expansions": expansions, "draft": draft, "boards": boards}
-    baseline = evaluate_tables(current, eval_games, players, **table)
-    print(f"iteration 0 (start): {baseline}", flush=True)
-    history.append({"iteration": 0, **baseline})
-    with history_path.open("a") as f:
-        f.write(json.dumps(history[-1]) + "\n")
-    recent_shards: list[Path] = []
-    for iteration in range(1, iterations + 1):
+    completed = discover_completed_iterations(out)
+
+    if resume:
+        if not history_path.exists():
+            raise FileNotFoundError(f"cannot resume {out}: missing history.jsonl")
+        history = [json.loads(line) for line in history_path.read_text().splitlines() if line.strip()]
+        recorded = {int(row["iteration"]) for row in history if "iteration" in row}
+        valid_done = sorted(i for i in completed if i in recorded)
+        if 0 not in valid_done:
+            raise FileNotFoundError(f"cannot resume {out}: missing completed iter-00 in checkpoints and history.jsonl")
+        last_done = valid_done[-1]
+        start = out / "iter-00"
+        current = out / f"iter-{last_done:02d}"
+        recent_shards = [
+            out / f"work-{i:02d}" / "shards"
+            for i in range(1, last_done + 1)
+            if (out / f"work-{i:02d}" / "shards").is_dir()
+        ]
+        start_iter = last_done + 1
+        print(f"resuming {out} from iter-{last_done:02d} (target iterations={iterations})", flush=True)
+    else:
+        if completed or (out / "iter-00").exists() or history_path.exists():
+            raise FileExistsError(
+                f"{out} already contains training artifacts; pass --resume to continue or pick a new --out"
+            )
+        out.mkdir(parents=True, exist_ok=True)
+        start = out / "iter-00"
+        shutil.copytree(init, start)
+        if refresh_cards_on_init:
+            changed, diff_rows = refresh_cards(start)
+            print(f"refresh_cards(iter-00): changed={changed}, diff_rows={diff_rows}", flush=True)
+        current = start
+        config_record = {
+            "init": str(init),
+            "iterations": iterations,
+            "games": games,
+            "workers": workers,
+            "epochs": epochs,
+            "batch_size": batch_size,
+            "learning_rate": learning_rate,
+            "beta": beta,
+            "temperature": temperature,
+            "eval_games": eval_games,
+            "eval_seed": eval_seed,
+            "rotate_eval_seeds": rotate_eval_seeds,
+            "seed": seed,
+            "lam": lam,
+            "lam_long": lam_long,
+            "normalize": normalize,
+            "league": league,
+            "expansions": expansions,
+            "players": list(players),
+            "draft": draft,
+            "draft_mix": draft_mix,
+            "boards": list(boards),
+            "backend": backend,
+            "amp": amp if backend == "torch" else False,
+            "ppo_clip": ppo_clip,
+            "entropy_coef": entropy_coef,
+            "value_replay": value_replay,
+            "extra_opponents": list(extra_opponents),
+            "refresh_cards_on_init": refresh_cards_on_init,
+            "cards_sha256": _sha256(start / "cards.json"),
+            "git_commit": _git_commit(),
+        }
+        (out / "run_config.json").write_text(json.dumps(config_record, indent=2) + "\n")
+        table = {"expansions": expansions, "draft": draft, "boards": boards, "seed": eval_seed}
+        baseline = evaluate_tables(current, eval_games, players, **table)
+        print(f"iteration 0 (start): {baseline}", flush=True)
+        history = [{"iteration": 0, "eval_seed": eval_seed, **baseline}]
+        with history_path.open("a") as f:
+            f.write(json.dumps(history[-1]) + "\n")
+        recent_shards = []
+        start_iter = 1
+
+    policy_temp = temperature if temperature > 0 else 1.0
+    for iteration in range(start_iter, iterations + 1):
         work = out / f"work-{iteration:02d}"
+        if work.exists():
+            # Clean any partial work directory from a previous interrupted attempt at this iteration.
+            shutil.rmtree(work)
         opponents: list[str] = [*OPPONENTS, *extra_opponents]
         if league:
-            # Keep the start anchor plus the two most recent checkpoints to avoid rock-paper-scissors cycling.
-            all_past = sorted(out.glob("iter-*"))[:-1]
+            # Restrict strictly to checkpoints strictly earlier than `current` (iter-00 .. iter-{iteration-2})
+            # so resumed runs never pull stale higher-numbered checkpoints into the league.
+            all_past = [
+                out / f"iter-{i:02d}"
+                for i in range(iteration - 1)
+                if (out / f"iter-{i:02d}" / "model.safetensors").exists()
+            ]
             past = ([start] + [p for p in all_past[-2:] if p != start]) if all_past else [start]
             opponents = ["self", "heuristic", *extra_opponents, *(f"model:{p}" for p in past)]
         logs = generate(current, work / "raw", games, workers,
@@ -205,16 +407,30 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         build(logs, shards, cards, lam=lam, lam_long=lam_long)
         shutil.copy(current / "cards.json", shards / "cards.json")
         nxt = out / f"iter-{iteration:02d}"
+        if nxt.exists():
+            # Clean any partial checkpoint left by an earlier interrupted attempt at this iteration.
+            shutil.rmtree(nxt)
         replay_dirs = recent_shards[-value_replay:] if value_replay > 0 else []
-        fine_tune(
-            shards, nxt, epochs=epochs, batch_size=batch_size, learning_rate=learning_rate, init=current,
-            awr_beta=None if ppo_clip > 0 else beta,
-            ppo_clip=ppo_clip if ppo_clip > 0 else None,
-            entropy_coef=entropy_coef,
-            validation=0.05, normalize_advantages=normalize,
-            value_only_dirs=replay_dirs,
-        )
+        train_kwargs: dict[str, Any] = {
+            "epochs": epochs,
+            "batch_size": batch_size,
+            "learning_rate": learning_rate,
+            "init": current,
+            "awr_beta": None if ppo_clip > 0 else beta,
+            "ppo_clip": ppo_clip if ppo_clip > 0 else None,
+            "entropy_coef": entropy_coef,
+            "validation": 0.05,
+            "normalize_advantages": normalize,
+            "value_only_dirs": replay_dirs,
+            "policy_temperature": policy_temp,
+        }
+        if backend == "torch":
+            train_kwargs["amp"] = amp
+        train_metrics = fine_tune(shards, nxt, **train_kwargs)
         recent_shards.append(shards)
+
+        iter_eval_seed = eval_seed + iteration * 10_000 if rotate_eval_seeds else eval_seed
+        table = {"expansions": expansions, "draft": draft, "boards": boards, "seed": iter_eval_seed}
         jobs = [(size, "heuristic", "" if len(players) == 1 else f"_{size}p") for size in players]
         if league:
             jobs.extend(
@@ -222,10 +438,16 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
                 for size in players
             )
         metrics = _evaluate_parallel(nxt, eval_games, jobs, **table)
-        print(f"iteration {iteration}: {metrics}", flush=True)
-        history.append({"iteration": iteration, **metrics})
+        record: dict[str, Any] = {
+            "iteration": iteration,
+            "eval_seed": iter_eval_seed,
+            **metrics,
+            **{f"train_{k}": v for k, v in train_metrics.items() if k.startswith("ppo_") or k in ("win_accuracy", "accuracy")},
+        }
+        print(f"iteration {iteration}: {record}", flush=True)
+        history.append(record)
         with history_path.open("a") as f:
-            f.write(json.dumps(history[-1]) + "\n")
+            f.write(json.dumps(record) + "\n")
         shutil.rmtree(work / "raw")
         current = nxt
     return history
@@ -247,6 +469,9 @@ def main() -> None:
     parser.add_argument("--value-replay", type=int, default=2, help="prior iterations used for value-head replay")
     parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature while playing")
     parser.add_argument("--eval-games", type=int, default=100, help="evaluation seeds, each played from both seats")
+    parser.add_argument("--eval-seed", type=int, default=EVAL_SEED, help="base seed for per-iteration evaluation")
+    parser.add_argument("--rotate-eval-seeds", action="store_true",
+                        help="advance eval seed by 10,000 per iteration to prevent overfitting selection to fixed seeds")
     parser.add_argument("--seed", type=int, default=SELFPLAY_SEED,
                         help="seed base for self-play; give each run its own, e.g. 20000000 for a second run")
     parser.add_argument("--lam", type=float, default=0.8,
@@ -262,19 +487,27 @@ def main() -> None:
     parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),
                         help="players per game in self-play and evaluation, or several sizes, e.g. 3,4,5")
     parser.add_argument("--draft", action="store_true", help="use the draft variant in self-play and evaluation")
-    parser.add_argument("--draft-mix", action="store_true", help="alternate draft and no-draft across self-play workers")
+    parser.add_argument("--draft-mix", action="store_true", help="balance draft and no-draft across every (size, opponent)")
     parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
                         help='boards for self-play and evaluation, e.g. "tharsis,amazonis planitia"')
     parser.add_argument("--league", action="store_true",
                         help="also play recent checkpoints of this run, and score each model against the start")
     parser.add_argument("--backend", choices=("mlx", "torch"), default="mlx", help="what fine-tunes the model")
+    parser.add_argument("--amp", action=argparse.BooleanOptionalAction, default=True,
+                        help="use bfloat16 autocast on CUDA/MPS when --backend torch (default: enabled)")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue an interrupted run in --out from its highest completed checkpoint")
+    parser.add_argument("--refresh-cards", action="store_true",
+                        help="re-export cards.json into iter-00 after verifying card ID and feature-width alignment")
     args = parser.parse_args()
     extra = tuple(s.strip() for s in args.extra_opponents.split(",") if s.strip())
     lam_long = args.lam_long if args.lam_long > 0 else None
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
         args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions,
         args.players, args.draft, args.boards, args.backend, args.ppo_clip, args.entropy, args.value_replay,
-        args.batch_size, lam_long=lam_long, extra_opponents=extra, draft_mix=args.draft_mix)
+        args.batch_size, lam_long=lam_long, extra_opponents=extra, draft_mix=args.draft_mix,
+        resume=args.resume, refresh_cards_on_init=args.refresh_cards, eval_seed=args.eval_seed,
+        rotate_eval_seeds=args.rotate_eval_seeds, amp=args.amp)
 
 
 if __name__ == "__main__":

@@ -93,21 +93,49 @@ def test_onnx_matches_pytorch_at_other_sizes(tmp_path):
     assert str(Path.home()) not in (tmp_path / "model.onnx").read_bytes().decode("latin-1")
 
 
+def test_forward_value_matches_full_forward():
+    model = make_torch_model().eval()
+    batch = torch_model.to_torch(make_batch())
+    with torch.no_grad():
+        _, full_val = model(batch)
+        state_only = {k: v for k, v in batch.items() if k.startswith("state_") or k == "prompt"}
+        fast_val = model.forward_value(state_only)
+    np.testing.assert_allclose(fast_val.numpy(), full_val.numpy(), atol=1e-6)
+
+
 @pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
-def test_fine_tunes_on_selfplay_shards(tmp_path):
+@pytest.mark.parametrize("temperature", [1.0, 0.85])
+def test_fine_tunes_on_selfplay_shards(tmp_path, temperature):
     cards = CardTable.export(tmp_path / "cards.json")
     config = ModelConfig(n_cards=len(cards), card_features=cards.features.shape[1], dim=16, hidden=32)
     mlx_model.save(mlx_model.PolicyValueNet(config, cards.features), tmp_path / "cards.json", tmp_path / "start")
     log = tmp_path / "self.jsonl.gz"
-    assert play(tmp_path / "start", 2, 7_100_000, "self", log) == 2
+    assert play(tmp_path / "start", 2, 7_100_000, "self", log, temperature=temperature) == 2
     shards = tmp_path / "shards"
     build([log], shards, cards, shard_size=200)
     shutil.copy(tmp_path / "cards.json", shards / "cards.json")
 
-    metrics = train(shards, tmp_path / "next", epochs=1, batch_size=32, init=tmp_path / "start", ppo_clip=0.2,
-                    entropy_coef=0.01, normalize_advantages=True, log_every=10_000, device="cpu")
+    metrics = train(
+        shards, tmp_path / "next", epochs=1, batch_size=32, init=tmp_path / "start", ppo_clip=0.2,
+        entropy_coef=0.01, normalize_advantages=True, value_only_dirs=[shards],
+        policy_temperature=temperature, amp=False, log_every=10_000, device="cpu",
+    )
     assert metrics["accuracy"] > 0
+    assert metrics["ppo_init_ratio"] == pytest.approx(1.0, abs=1e-4)
+    assert metrics["ppo_init_kl"] == pytest.approx(0.0, abs=1e-5)
+    assert metrics["ppo_init_clip_frac"] == pytest.approx(0.0, abs=1e-5)
+    assert metrics["ppo_entropy"] > 0
     model, _ = mlx_model.load(tmp_path / "next")
     logits, value = mlx_outputs(model, make_batch())
     assert np.isfinite(logits[:, :3]).all()
     assert value.shape == (2, 3) and np.isfinite(value).all()
+
+    if temperature == 1.0 and torch.backends.mps.is_available():
+        mps_metrics = train(
+            shards, tmp_path / "next_mps", epochs=1, batch_size=32, init=tmp_path / "start", ppo_clip=0.2,
+            entropy_coef=0.01, normalize_advantages=True, value_only_dirs=[shards],
+            policy_temperature=temperature, amp=True, log_every=10_000, device="mps",
+        )
+        assert mps_metrics["ppo_init_ratio"] == pytest.approx(1.0, abs=2e-2)
+        assert mps_metrics["ppo_init_kl"] < 1e-3
+        assert np.isfinite(mps_metrics["policy_loss"])

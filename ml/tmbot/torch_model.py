@@ -236,9 +236,14 @@ class StateEncoder(nn.Module):
         self.register_buffer("role_my_tab", torch.tensor([1], dtype=torch.long), persistent=False)
         self.register_buffer("role_pending", torch.tensor([2], dtype=torch.long), persistent=False)
 
-    def forward(
+    def _encode_core(
         self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[
+        torch.Tensor, torch.Tensor,
+        torch.Tensor, torch.Tensor,
+        torch.Tensor, torch.Tensor,
+        torch.Tensor, torch.Tensor,
+    ]:
         batch = s["globals"].shape[0]
         ones = torch.ones((batch, 1), dtype=torch.float32, device=s["globals"].device)
 
@@ -320,6 +325,21 @@ class StateEncoder(nn.Module):
         for block in self.blocks:
             entities = block(entities, entity_mask)
         entities = self.final_norm(entities)
+        return entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask
+
+    def encode_entities(
+        self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encodes state entities without building per-card choice-attention memory."""
+        entities, entity_mask, *_ = self._encode_core(s, prompt)
+        return entities, entity_mask
+
+    def forward(
+        self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask = (
+            self._encode_core(s, prompt)
+        )
 
         hand_mem = self.hand_mem_norm(self.hand_mem_proj(hand_emb) + self.mem_role(self.role_hand).unsqueeze(0))
         my_tab_mem = self.my_tab_mem_norm(self.my_tab_mem_proj(my_tab_h) + self.mem_role(self.role_my_tab).unsqueeze(0))
@@ -373,6 +393,13 @@ class PolicyValueNet(nn.Module):
         self.scorer = MLP([d, d, 1])
         # Outputs: win logit, VP margin / 20, normalized rank logit.
         self.value = MLP([3 * d, config.hidden, 3])
+
+    def forward_value(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        """Predicts value outputs `[B, 3]` from state tensors alone, skipping choice attention."""
+        state = {k[len("state_"):]: v for k, v in batch.items() if k.startswith("state_")}
+        entities, entity_mask = self.state_encoder.encode_entities(state, batch["prompt"])
+        val_in = torch.cat([entities[:, 0], entities[:, 3], masked_mean(entities, entity_mask)], dim=-1)
+        return self.value(val_in)
 
     def forward(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         """Returns choice logits `[B, C]` (padding at -1e9) and value outputs `[B, 3]`."""

@@ -134,3 +134,50 @@ class CardTable:
             cwd=repo_root, check=True, capture_output=True,
         )
         return cls.load(path)
+
+
+def refresh_cards(model_dir: Path, repo_root: Path = REPO_ROOT) -> tuple[bool, int]:
+    """Re-exports `cards.json` from the engine into `model_dir` after verifying ID and schema alignment.
+
+    Returns `(changed, diff_rows)` where `changed` is True if `cards.json` was updated and `diff_rows`
+    is the number of cards whose feature vector changed. Raises `ValueError` if card names/ordering
+    changed or if `config.json` declares a different `n_cards` or `card_features` width (e.g. a v2
+    checkpoint with 88 card features vs v3's 172), so saved weights cannot silently misalign.
+    """
+    model_dir = Path(model_dir)
+    target = model_dir / "cards.json"
+    config_path = model_dir / "config.json"
+    old_bytes = target.read_bytes()
+    old = CardTable.load(target)
+    tmp = model_dir / ".cards.json.refresh.tmp"
+    try:
+        new = CardTable.export(tmp, repo_root=repo_root)
+        if new.names != old.names:
+            raise ValueError(
+                f"refusing to refresh {target}: card list or order changed "
+                f"({len(old.names)} -> {len(new.names)} cards)"
+            )
+        if config_path.exists():
+            cfg = json.loads(config_path.read_text())
+            if cfg.get("n_cards") != len(new) or cfg.get("card_features") != new.features.shape[1]:
+                raise ValueError(
+                    f"refusing to refresh {target}: config.json expects "
+                    f"(n_cards={cfg.get('n_cards')}, card_features={cfg.get('card_features')}) "
+                    f"but fresh export has ({len(new)}, {new.features.shape[1]})"
+                )
+        if new.features.shape != old.features.shape:
+            raise ValueError(
+                f"refusing to refresh {target}: card feature width changed "
+                f"({old.features.shape} -> {new.features.shape})"
+            )
+        diff_rows = int(np.any(~np.isclose(new.features, old.features, atol=1e-6), axis=1).sum())
+        new_bytes = tmp.read_bytes()
+        changed = new_bytes != old_bytes
+        if changed:
+            tmp.replace(target)
+        else:
+            tmp.unlink(missing_ok=True)
+        return changed, diff_rows
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise

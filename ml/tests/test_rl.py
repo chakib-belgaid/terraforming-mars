@@ -5,10 +5,10 @@ import shutil
 import numpy as np
 import pytest
 
-from tmbot.cards import CardTable
+from tmbot.cards import CardTable, refresh_cards
 from tmbot.dataset import DecisionDataset, build, gae, samples
 from tmbot.model import ModelConfig, PolicyValueNet, save
-from tmbot.rl import _worker_drafts
+from tmbot.rl import discover_completed_iterations, plan_rollout_jobs, rollout_coverage_summary, run
 from tmbot.selfplay import play, sample_choice
 from tmbot.train import awr_weights, train
 
@@ -156,6 +156,10 @@ def test_ppo_and_value_replay_training(tiny_model, tmp_path):
         value_only_dirs=[shards], log_every=10_000,
     )
     assert metrics["accuracy"] > 0
+    assert metrics["ppo_init_ratio"] == pytest.approx(1.0, abs=1e-4)
+    assert metrics["ppo_init_kl"] == pytest.approx(0.0, abs=1e-5)
+    assert metrics["ppo_init_clip_frac"] == pytest.approx(0.0, abs=1e-5)
+    assert metrics["ppo_entropy"] > 0
     assert (tmp_path / "ppo" / "model.safetensors").exists()
 
     # Per-table-size normalization standardizes each player-count group independently.
@@ -168,31 +172,161 @@ def test_ppo_and_value_replay_training(tiny_model, tmp_path):
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.5, 0.85, 1.0, 2.0])
-def test_sampled_logp_is_untempered(temperature):
+def test_sampled_logp_matches_behavior_policy(temperature):
     logits = np.array([2.0, -1.0, 0.5, 3.0])
     rng = np.random.default_rng(0)
-    log_probs = logits - np.log(np.exp(logits).sum())
+    z = logits - logits.max()
+    expected = z - np.log(np.exp(z).sum()) if temperature <= 0 else (z / temperature) - np.log(np.exp(z / temperature).sum())
     for _ in range(20):
         choice, logp = sample_choice(logits, temperature, rng)
-        assert logp == pytest.approx(log_probs[choice])
+        assert logp == pytest.approx(expected[choice])
 
 
-def test_draft_mix_covers_every_table_size():
-    sizes = (2, 3, 4, 5)
-    tables = {(sizes[w % len(sizes)], _worker_drafts(w, len(sizes))) for w in range(20)}
-    assert tables == {(size, draft) for size in sizes for draft in (True, False)}
+@pytest.mark.parametrize("sizes,n_opponents,workers,games", [
+    ((2, 3, 4, 5), 6, 20, 1400),
+    ((2, 3, 4, 5), 4, 20, 1400),
+    ((2, 3, 4, 5), 5, 20, 1400),
+    ((2,), 3, 12, 120),
+    ((2, 3), 1, 8, 80),
+])
+def test_rollout_plan_balances_every_size_opponent_and_draft(sizes, n_opponents, workers, games):
+    opponents = tuple(f"opp{i}" for i in range(n_opponents))
+    jobs = plan_rollout_jobs(
+        games=games, workers=workers, first_seed=100, opponents=opponents, players=sizes, draft_mix=True,
+    )
+    assert sum(j.games for j in jobs) == games
+    assert len(jobs) >= min(workers, games)
+    # Contiguous, unique seeds across all jobs.
+    cursor = 100
+    for job in jobs:
+        assert job.seed == cursor
+        cursor += job.games
+    assert cursor == 100 + games
+
+    counts: dict[tuple[int, str, bool], int] = {}
+    for job in jobs:
+        key = (job.players, job.opponent, job.draft)
+        counts[key] = counts.get(key, 0) + job.games
+    for s in sizes:
+        for o in opponents:
+            assert counts.get((s, o, True), 0) > 0
+            assert counts.get((s, o, False), 0) > 0
+            assert abs(counts[(s, o, True)] - counts[(s, o, False)]) <= 1
+    total_draft = sum(j.games for j in jobs if j.draft)
+    total_nodraft = sum(j.games for j in jobs if not j.draft)
+    assert abs(total_draft - total_nodraft) <= 1
+    summary = rollout_coverage_summary(jobs)
+    assert summary["total_games"] == games
 
 
-@pytest.mark.parametrize("sizes,n_opponents", [((2, 3, 4, 5), 4), ((2, 3, 4, 5), 6), ((2,), 4), ((2, 3, 4, 5), 3)])
-def test_draft_mix_covers_every_size_and_opponent(sizes, n_opponents):
-    n_workers = 2 * len(sizes) * n_opponents
-    combos = {
-        (
-            sizes[w % len(sizes)],
-            (w // len(sizes) + w % len(sizes)) % n_opponents,
-            _worker_drafts(w, len(sizes), n_opponents),
+def test_run_refuses_overwrite_and_resumes_cleanly(tiny_model, tmp_path):
+    out = tmp_path / "run"
+    history = run(
+        init=tiny_model, out=out, iterations=1, games=2, workers=2, epochs=1, learning_rate=1e-4,
+        beta=1.0, temperature=1.0, eval_games=1, seed=7_200_000, players=(2,), eval_seed=7_300_000,
+        backend="mlx", batch_size=16, league=True,
+    )
+    assert [h["iteration"] for h in history] == [0, 1]
+    assert (out / "run_config.json").exists()
+    assert discover_completed_iterations(out) == [0, 1]
+
+    with pytest.raises(FileExistsError):
+        run(
+            init=tiny_model, out=out, iterations=2, games=2, workers=2, epochs=1, learning_rate=1e-4,
+            beta=1.0, temperature=1.0, eval_games=1, seed=7_200_000, players=(2,), eval_seed=7_300_000,
+            backend="mlx", batch_size=16, league=True, resume=False,
         )
-        for w in range(n_workers)
-    }
-    expected = {(s, o, d) for s in sizes for o in range(n_opponents) for d in (True, False)}
-    assert combos == expected
+
+    # Simulate an interrupted iter-02 checkpoint on disk without a matching history.jsonl entry.
+    shutil.copytree(out / "iter-01", out / "iter-02")
+    resumed = run(
+        init=tiny_model, out=out, iterations=2, games=2, workers=2, epochs=1, learning_rate=1e-4,
+        beta=1.0, temperature=1.0, eval_games=1, seed=7_200_000, players=(2,), eval_seed=7_300_000,
+        backend="mlx", batch_size=16, league=True, resume=True,
+    )
+    assert [h["iteration"] for h in resumed] == [0, 1, 2]
+    assert "train_ppo_kl" in resumed[-1]
+
+
+def test_refresh_cards_validates_alignment_and_updates(tiny_model, tmp_path):
+    import json
+    copy = tmp_path / "model"
+    shutil.copytree(tiny_model, copy)
+    changed, diff_rows = refresh_cards(copy)
+    assert not changed and diff_rows == 0
+
+    # Mutating a card's numeric feature should be repaired cleanly.
+    cards_path = copy / "cards.json"
+    records = json.loads(cards_path.read_text())
+    records[0]["cost"] = records[0]["cost"] + 99
+    cards_path.write_text(json.dumps(records))
+    changed, diff_rows = refresh_cards(copy)
+    assert changed and diff_rows == 1
+
+    # Mismatched model schema (e.g. v2 card_features=88) must be rejected without modifying cards.json.
+    cfg_path = copy / "config.json"
+    orig_cfg = cfg_path.read_text()
+    orig_cards = cards_path.read_text()
+    cfg = json.loads(orig_cfg)
+    cfg["card_features"] = 88
+    cfg_path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="config.json"):
+        refresh_cards(copy)
+    assert cards_path.read_text() == orig_cards
+    cfg_path.write_text(orig_cfg)
+
+    # Dropping a card (ID misalignment) must be rejected without modifying the file.
+    records.pop()
+    cards_path.write_text(json.dumps(records))
+    with pytest.raises(ValueError):
+        refresh_cards(copy)
+
+
+def test_mlx_value_replay_step_does_not_mutate_policy_only_weights():
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from tmbot.train import _prune_value_only_grads, total_loss, value_only_loss
+    from test_encode import TABLE
+    from test_model import make_batch
+
+    cfg = ModelConfig(n_cards=len(TABLE), card_features=TABLE.features.shape[1], dim=16, hidden=32)
+    model = PolicyValueNet(cfg, TABLE.features)
+    opt = optim.AdamW(learning_rate=1e-3, weight_decay=0.01)
+    batch = to_mx_helper(make_batch())
+    # Take one policy step first so AdamW has non-zero momentum on every parameter.
+    _, gp = nn.value_and_grad(model, total_loss)(model, batch)
+    opt.update(model, gp)
+    mx.eval(model.parameters(), opt.state)
+
+    before = {k: np.array(v, copy=True) for k, v in nn.utils.tree_flatten(model.trainable_parameters())}
+    _, gv = nn.value_and_grad(model, value_only_loss)(model, batch)
+    opt.update(model, _prune_value_only_grads(gv))
+    mx.eval(model.parameters(), opt.state)
+    after = {k: np.array(v, copy=True) for k, v in nn.utils.tree_flatten(model.trainable_parameters())}
+
+    for key in before:
+        is_policy_only = (
+            key.startswith(("choice_blocks.", "scorer.", "scorer_norm."))
+            or (key.startswith("choice_encoder.") and not key.startswith("choice_encoder.cards."))
+            or key.startswith((
+                "state_encoder.mem_role.",
+                "state_encoder.hand_mem_",
+                "state_encoder.my_tab_mem_",
+                "state_encoder.pending_mem_",
+            ))
+        )
+        if is_policy_only:
+            np.testing.assert_array_equal(after[key], before[key], err_msg=f"policy-only param {key} mutated")
+    # Shared CardEncoder weights must still update and remain identical across both views.
+    assert not np.array_equal(
+        after["choice_encoder.cards.project.weight"], before["choice_encoder.cards.project.weight"],
+    )
+    np.testing.assert_array_equal(
+        after["choice_encoder.cards.project.weight"], after["state_encoder.cards.project.weight"],
+    )
+
+
+def to_mx_helper(batch):
+    from tmbot.model import to_mx
+    return to_mx(batch)

@@ -247,9 +247,14 @@ class StateEncoder(nn.Module):
         self._role_pending = mx.array([2], dtype=mx.int32)
         mx.eval(self._is_self_ids, self._party_ids, self._role_hand, self._role_my_tab, self._role_pending)
 
-    def __call__(
+    def _encode_core(
         self, s: Mapping[str, mx.array], prompt: mx.array,
-    ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+    ) -> tuple[
+        mx.array, mx.array,
+        mx.array, mx.array,
+        mx.array, mx.array,
+        mx.array, mx.array,
+    ]:
         batch = s["globals"].shape[0]
         ones = mx.ones((batch, 1), dtype=mx.float32)
 
@@ -331,6 +336,21 @@ class StateEncoder(nn.Module):
         for block in self.blocks:
             entities = block(entities, entity_mask)
         entities = self.final_norm(entities)
+        return entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask
+
+    def encode_entities(
+        self, s: Mapping[str, mx.array], prompt: mx.array,
+    ) -> tuple[mx.array, mx.array]:
+        """Encodes state entities without building per-card choice-attention memory."""
+        entities, entity_mask, *_ = self._encode_core(s, prompt)
+        return entities, entity_mask
+
+    def __call__(
+        self, s: Mapping[str, mx.array], prompt: mx.array,
+    ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+        entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask = (
+            self._encode_core(s, prompt)
+        )
 
         hand_mem = self.hand_mem_norm(self.hand_mem_proj(hand_emb) + self.mem_role(self._role_hand)[None, :, :])
         my_tab_mem = self.my_tab_mem_norm(self.my_tab_mem_proj(my_tab_h) + self.mem_role(self._role_my_tab)[None, :, :])
@@ -384,6 +404,13 @@ class PolicyValueNet(nn.Module):
         self.scorer = mlp([d, d, 1])
         # Outputs: win logit, VP margin / 20, normalized rank logit.
         self.value = mlp([3 * d, config.hidden, 3])
+
+    def forward_value(self, batch: Mapping[str, mx.array]) -> mx.array:
+        """Predicts value outputs `[B, 3]` from state tensors alone, skipping choice attention."""
+        state = {k[len("state_"):]: v for k, v in batch.items() if k.startswith("state_")}
+        entities, entity_mask = self.state_encoder.encode_entities(state, batch["prompt"])
+        val_in = mx.concatenate([entities[:, 0], entities[:, 3], masked_mean(entities, entity_mask)], axis=-1)
+        return self.value(val_in)
 
     def __call__(self, batch: Mapping[str, mx.array]) -> tuple[mx.array, mx.array]:
         """Returns choice logits `[B, C]` (padding at -1e9) and value outputs `[B, 3]`."""

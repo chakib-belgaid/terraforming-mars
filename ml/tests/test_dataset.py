@@ -53,6 +53,21 @@ def test_shards_round_trip_into_padded_batches(logs, cards, tmp_path):
     assert chosen.all(), "the chosen index must point at a real choice"
     assert ((batch["won"] == 1) | (batch["won"] == 0) | (batch["won"] == 0.5)).all()
 
+    state_batch = dataset.batch_state_only(np.arange(0, 16))
+    assert not any(k.startswith("choice_") for k in state_batch)
+    assert state_batch["state_globals"].shape[0] == 16
+    assert "won" in state_batch and "prompt" in state_batch
+
+    rng = np.random.default_rng(0)
+    buckets = dataset.bucketed_batches(32, rng, megabatch_mult=8)
+    assert len(buckets) == len(dataset) // 32
+    seen = np.concatenate(buckets)
+    assert len(np.unique(seen)) == len(seen)
+    mean_bucket_width = float(np.mean([dataset.counts[b].max() for b in buckets]))
+    rand_order = rng.permutation(len(dataset))[:len(seen)]
+    mean_rand_width = float(np.mean([dataset.counts[rand_order[i:i + 32]].max() for i in range(0, len(seen), 32)]))
+    assert mean_bucket_width <= mean_rand_width
+
 
 def test_model_accepts_dataset_batches(logs, cards, tmp_path):
     writer = build(logs, tmp_path, cards)

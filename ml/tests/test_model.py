@@ -39,10 +39,15 @@ def make_model() -> PolicyValueNet:
 
 
 def test_forward_masks_padding():
-    logits, value = make_model()(to_mx(make_batch()))
+    model = make_model()
+    batch = to_mx(make_batch())
+    logits, value = model(batch)
     assert logits.shape == (2, 5)
     assert value.shape == (2, 3)
     assert (np.array(logits)[:, 3:] < -1e8).all()
+    state_only = {k: v for k, v in batch.items() if k.startswith("state_") or k == "prompt"}
+    value_fast = model.forward_value(state_only)
+    np.testing.assert_allclose(np.array(value_fast), np.array(value), atol=1e-6)
 
 
 def test_entity_binding_is_not_invariant_to_permutations():

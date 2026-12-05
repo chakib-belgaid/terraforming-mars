@@ -218,6 +218,48 @@ class DecisionDataset:
     def __len__(self) -> int:
         return len(self.offsets) - 1
 
+    @property
+    def counts(self) -> np.ndarray:
+        """Number of legal choices for each sample."""
+        return self.offsets[1:] - self.offsets[:-1]
+
+    def bucketed_batches(
+        self,
+        batch_size: int,
+        rng: np.random.Generator,
+        megabatch_mult: int = 16,
+    ) -> list[np.ndarray]:
+        """Returns shuffled batches grouped by choice count within random megabatches.
+
+        Grouping within megabatches keeps cross-epoch randomness while avoiding padding an entire
+        batch to a single outlier decision's choice count.
+        """
+        n = len(self)
+        usable = (n // batch_size) * batch_size
+        if usable == 0:
+            return []
+        order = rng.permutation(n)[:usable]
+        counts = self.counts
+        mega = max(1, megabatch_mult) * batch_size
+        batches: list[np.ndarray] = []
+        for start in range(0, usable, mega):
+            chunk = order[start:start + mega]
+            # Stable sort preserves random order among equal choice counts.
+            chunk = chunk[np.argsort(counts[chunk], kind="mergesort")]
+            for pos in range(0, len(chunk), batch_size):
+                batches.append(chunk[pos:pos + batch_size])
+        batch_order = rng.permutation(len(batches))
+        return [batches[i] for i in batch_order]
+
+    def batch_state_only(self, indices: Sequence[int]) -> dict[str, np.ndarray]:
+        """Gathers state and outcome arrays for `indices`, skipping choice arrays and padding."""
+        indices = np.asarray(indices)
+        out = {key: value[indices] for key, value in self.arrays.items() if key.startswith("state_")}
+        for key in ("prompt", "won", "margin", "vp", "rank"):
+            if key in self.arrays:
+                out[key] = self.arrays[key][indices]
+        return out
+
     def batch(self, indices: Sequence[int]) -> dict[str, np.ndarray]:
         """Gathers samples `indices`, padding choices to the batch's largest decision.
 
