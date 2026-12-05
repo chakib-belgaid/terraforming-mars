@@ -87,11 +87,14 @@ def gae(values: Sequence[float], reward: float, lam: float) -> list[float]:
     return advantages
 
 
-def samples(paths: Iterable[Path], lam: float = 1.0) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
+def samples(
+    paths: Iterable[Path], lam: float = 1.0, lam_long: float | None = None,
+) -> Iterator[tuple[Mapping[str, Any], int, dict[str, float]]]:
     """Yields `(decision, choice, outcome)` for every decision of every finished game in `paths`.
 
     When the log recorded the model's own outcome estimates (self-play logs), `outcome["advantage"]`
-    is the `gae` estimate with `lam` over each player's decisions; otherwise it is 0. Decisions of
+    is the `gae` estimate with `lam` (or an equal blend of `gae(lam)` and `gae(lam_long)` for
+    multi-horizon credit assignment) over each player's decisions; otherwise it is 0. Decisions of
     abandoned games, and decisions logged without an observation, are skipped.
     """
     for path in paths:
@@ -112,7 +115,12 @@ def samples(paths: Iterable[Path], lam: float = 1.0) -> Iterator[tuple[Mapping[s
                 for color, outcome in by_color.items():
                     mine = [i for i, (d, _, v, _) in enumerate(decisions) if d["color"] == color and v is not None]
                     reward = composite_reward(outcome["won"], outcome["margin"], outcome["rank"])
-                    estimates = gae([decisions[i][2] for i in mine], reward, lam)
+                    vals = [decisions[i][2] for i in mine]
+                    estimates = gae(vals, reward, lam)
+                    if lam_long is not None and lam_long > 0:
+                        long_est = gae(vals, reward, lam_long)
+                        # Weight 75/25 so higher-variance long-horizon GAE balances ~50/50 by std with short-horizon GAE.
+                        estimates = [0.75 * a + 0.25 * b for a, b in zip(estimates, long_est)]
                     for i, advantage in zip(mine, estimates):
                         advantages[i] = advantage
                 for (decision, choice, _, logp), advantage in zip(decisions, advantages):
@@ -176,9 +184,9 @@ class ShardWriter:
 
 
 def build(log_paths: Sequence[Path], out_dir: Path, cards: CardTable, shard_size: int = 20000,
-          lam: float = 1.0) -> ShardWriter:
+          lam: float = 1.0, lam_long: float | None = None) -> ShardWriter:
     writer = ShardWriter(out_dir, cards, shard_size)
-    for decision, choice, outcome in samples(log_paths, lam):
+    for decision, choice, outcome in samples(log_paths, lam, lam_long=lam_long):
         writer.add(decision, choice, outcome)
     writer.flush()
     return writer

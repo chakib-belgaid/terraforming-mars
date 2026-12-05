@@ -1,4 +1,6 @@
 import {expect} from 'chai';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
 import {BotDecision, IModel, OnnxModel, ServiceModel, modelFromEnvironment} from '@/server/bots/Model';
@@ -18,6 +20,10 @@ class Counting implements IModel {
 
   public get description(): string {
     return this.inner.description;
+  }
+
+  public get name(): string {
+    return this.inner.name;
   }
 
   public async choose(decision: BotDecision): Promise<number> {
@@ -45,6 +51,19 @@ describe('Model', () => {
     expect(modelFromEnvironment({TMBOT_MODEL: 'no/such/model', TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({})).is.undefined;
+  });
+
+  it('names a model by its directory and model.onnx fingerprint', () => {
+    expect(new OnnxModel(MODEL).name).matches(/^v2-ppo-val@[0-9a-f]{7}$/);
+    const copied = fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-model-'));
+    try {
+      fs.writeFileSync(path.join(copied, 'name'), 'v9-test\n');
+      fs.writeFileSync(path.join(copied, 'model.onnx'), 'not really a model');
+      expect(new OnnxModel(copied).name).eq('v9-test@29a6a9f');
+    } finally {
+      fs.rmSync(copied, {recursive: true});
+    }
+    expect(new ServiceModel('http://model').name).eq('service http://model');
   });
 
   it('plays a bot seat with the exported model', async () => {

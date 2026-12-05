@@ -105,6 +105,11 @@ export class BotDriver {
     return this.model !== undefined;
   }
 
+  /** Which model plays bot seats, or undefined when none does. */
+  public get modelName(): string | undefined {
+    return this.model?.name;
+  }
+
   /** True when `player`'s seat belongs to the bot. */
   public isBot(player: IPlayer): boolean {
     return isBotName(player.name) || this.seats.has(player.id);

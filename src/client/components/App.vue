@@ -44,12 +44,14 @@
     <div class="notice" v-i18n>
       Not affiliated with FryxGames, Asmodee Digital or Steam in any way.
     </div>
+    <DebugTag />
   </div>
 </template>
 
 <script lang="ts">
 import {defineAsyncComponent, defineComponent} from 'vue';
 import * as constants from '@/common/constants';
+import DebugTag from '@/client/components/DebugTag.vue';
 
 const AdminHome = defineAsyncComponent(() => import('@/client/components/admin/AdminHome.vue'));
 const CardList = defineAsyncComponent(() => import('@/client/components/cardlist/CardList.vue'));
@@ -146,6 +148,7 @@ export default defineComponent({
     Help,
     AdminHome,
     LoginHome,
+    DebugTag,
   },
   computed: {
     participant(): ViewModel | undefined {

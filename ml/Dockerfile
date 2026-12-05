@@ -1,8 +1,11 @@
 # The game server with tmbot playing the seats named "tmbot...", in one image, without Python.
 #
 # Build from the repository root (the model is copied from ml/models/v2-ppo-val):
-#   docker build -f ml/Dockerfile -t tmbot .
+#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t tmbot .
+# SOURCE_VERSION is the version the interface shows: the build context has no .git to read it from.
+# To ship another model, set MODEL and let ml/Dockerfile.dockerignore through its files.
 ARG NODE_VERSION=26-trixie-slim
+ARG MODEL=v2-ppo-val
 
 # The server and web client compile to JavaScript, the same on every platform.
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS builder
@@ -12,6 +15,7 @@ WORKDIR /usr/src/app
 COPY ["package.json", "package-lock.json", "./"]
 RUN npm ci
 COPY . .
+ARG SOURCE_VERSION
 RUN npm run build
 
 # Production dependencies are installed for the target platform.
@@ -31,7 +35,10 @@ COPY ["package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/build ./build
 COPY --from=builder /usr/src/app/assets ./assets
-COPY ["ml/models/v2-ppo-val/model.onnx", "ml/models/v2-ppo-val/cards.json", "ml/model/"]
+ARG MODEL
+COPY ["ml/models/${MODEL}/model.onnx", "ml/models/${MODEL}/cards.json", "ml/model/"]
+# The model's name, for the interface's debug tag: the directory it came from is not in the image.
+RUN echo "${MODEL}" > ml/model/name
 # Fails the build if ONNX Runtime cannot load the model with the files kept above.
 RUN node -e "require('onnxruntime-web').InferenceSession.create(require('fs').readFileSync('ml/model/model.onnx'))\
   .then((s) => console.log('model loads:', s.inputNames.length, 'inputs'))"

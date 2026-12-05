@@ -1,11 +1,12 @@
-"""Entity-attention policy-and-value network in MLX (`PolicyValueNet v2`).
+"""Entity-attention + per-card cross-attention policy-and-value network in MLX (`PolicyValueNet v3`).
 
 State entities (global context, hand/preludes/pending cards, board summary with board-agnostic
 coordinates, players with nonlinear attention-pooled tableaus, individual milestones, individual
-awards, individual colonies, and Turmoil parties) are encoded as separate tokens and processed by
-Pre-LN Transformer blocks. Choices cross-attend to all state entities and self-attend across
-competing choices before scoring. A 3-output value head predicts win logit, VP margin / 20, and
-normalized placement logit.
+awards, individual colonies, Turmoil parties, and multi-query hand/tableau summary tokens) are
+encoded as separate tokens and processed by Pre-LN Transformer blocks. Choices cross-attend to all
+contextualized state entities PLUS every individual card in hand, my tableau (with resources and
+tapped state), and pending multi-step picks, and self-attend across competing choices before
+scoring. A 3-output value head predicts win logit, VP margin / 20, and normalized placement logit.
 """
 
 from __future__ import annotations
@@ -159,8 +160,30 @@ class CardEncoder(nn.Module):
         return self.embedding(ids) + self.project(self._features[ids])
 
 
+class MultiQueryPool(nn.Module):
+    """Pools a variable-length set `[B, N, d]` into `k` learned summary tokens `[B, k, d]`."""
+
+    def __init__(self, dim: int, k: int) -> None:
+        super().__init__()
+        self.k = k
+        self.gates = nn.Linear(dim, k)
+        self.slot_emb = nn.Embedding(k, dim)
+        self._slot_ids = mx.arange(k, dtype=mx.int32)
+        mx.eval(self._slot_ids)
+
+    def __call__(self, x: mx.array, mask: mx.array) -> tuple[mx.array, mx.array]:
+        scores = self.gates(x).transpose(0, 2, 1)  # [B, k, N]
+        scores = mx.where(mask[:, None, :] > 0, scores, NEG_INF)
+        weights = mx.softmax(scores, axis=-1) * mask[:, None, :]
+        has_any = (mask.sum(axis=-1, keepdims=True) > 0).astype(mx.float32)  # [B, 1]
+        pooled = (weights @ x) + self.slot_emb(self._slot_ids)[None, :, :]
+        pooled = pooled * has_any[:, :, None]
+        out_mask = mx.broadcast_to(has_any, (x.shape[0], self.k))
+        return pooled, out_mask
+
+
 class StateEncoder(nn.Module):
-    """Produces a sequence of contextualized state entity tokens `[B, M, d]` and their mask `[B, M]`."""
+    """Produces contextualized state entities `[B, M, d]` and full per-card choice memory `[B, M+C_mem, d]`."""
 
     def __init__(self, config: ModelConfig, cards: CardEncoder) -> None:
         super().__init__()
@@ -180,6 +203,20 @@ class StateEncoder(nn.Module):
         self.prelude_gate = nn.Linear(d, 1)
         self.pending_gate = nn.Linear(d, 1)
         self.cards_proj = nn.Linear(3 * d, d)
+
+        # Multi-aspect card summaries for state reasoning and value estimation.
+        self.hand_summary = MultiQueryPool(d, 4)
+        self.my_tab_summary = MultiQueryPool(d, 4)
+        self.opp_tab_summary = MultiQueryPool(d, 2)
+
+        # Per-card projections for lossless choice-to-card cross-attention memory.
+        self.mem_role = nn.Embedding(3, d)
+        self.hand_mem_proj = nn.Linear(d, d)
+        self.hand_mem_norm = nn.LayerNorm(d)
+        self.my_tab_mem_proj = nn.Linear(d, d)
+        self.my_tab_mem_norm = nn.LayerNorm(d)
+        self.pending_mem_proj = nn.Linear(d, d)
+        self.pending_mem_norm = nn.LayerNorm(d)
 
         # Nonlinear tile+owner+board-agnostic-coords binding before mean+max pooling.
         self.tile = nn.Embedding(TILE_TOKENS, 32)
@@ -205,17 +242,29 @@ class StateEncoder(nn.Module):
         # Constants (leading underscore: excluded from trainable/saved parameters).
         self._is_self_ids = mx.array([1, 0, 0, 0, 0], dtype=mx.int32)
         self._party_ids = mx.arange(len(PARTIES), dtype=mx.int32)
-        mx.eval(self._is_self_ids, self._party_ids)
+        self._role_hand = mx.array([0], dtype=mx.int32)
+        self._role_my_tab = mx.array([1], dtype=mx.int32)
+        self._role_pending = mx.array([2], dtype=mx.int32)
+        mx.eval(self._is_self_ids, self._party_ids, self._role_hand, self._role_my_tab, self._role_pending)
 
-    def __call__(self, s: Mapping[str, mx.array], prompt: mx.array) -> tuple[mx.array, mx.array]:
+    def __call__(
+        self, s: Mapping[str, mx.array], prompt: mx.array,
+    ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
         batch = s["globals"].shape[0]
         ones = mx.ones((batch, 1), dtype=mx.float32)
 
         global_tok = (self.global_proj(s["globals"]) + self.prompt(prompt))[:, None, :]
 
-        hand_pool = gated_pool(self.cards(s["hand"]), self.hand_gate, (s["hand"] > 0).astype(mx.float32))
-        prelude_pool = gated_pool(self.cards(s["preludes"]), self.prelude_gate, (s["preludes"] > 0).astype(mx.float32))
-        pending_pool = gated_pool(self.cards(s["pending"]), self.pending_gate, (s["pending"] > 0).astype(mx.float32))
+        hand_emb = self.cards(s["hand"])
+        hand_mask = (s["hand"] > 0).astype(mx.float32)
+        prelude_emb = self.cards(s["preludes"])
+        prelude_mask = (s["preludes"] > 0).astype(mx.float32)
+        pending_emb = self.cards(s["pending"])
+        pending_mask = (s["pending"] > 0).astype(mx.float32)
+
+        hand_pool = gated_pool(hand_emb, self.hand_gate, hand_mask)
+        prelude_pool = gated_pool(prelude_emb, self.prelude_gate, prelude_mask)
+        pending_pool = gated_pool(pending_emb, self.pending_gate, pending_mask)
         cards_tok = self.cards_proj(mx.concatenate([hand_pool, prelude_pool, pending_pool], axis=-1))[:, None, :]
 
         token = s["board_tile"] * (MAX_PLAYERS + 1) + s["board_owner"]
@@ -232,7 +281,8 @@ class StateEncoder(nn.Module):
             s["tableau_resources"][..., None],
             s["tableau_tapped"][..., None],
         ], axis=-1)
-        tab_pool = gated_pool(nn.silu(self.tableau_item(tab_in)), self.tableau_gate, tableau_mask)
+        tab_h = nn.silu(self.tableau_item(tab_in))
+        tab_pool = gated_pool(tab_h, self.tableau_gate, tableau_mask)
         player_toks = self.player_proj(mx.concatenate([s["players"], tab_pool], axis=-1)) + self.is_self(self._is_self_ids)
         player_mask = s["player_mask"]
 
@@ -260,16 +310,35 @@ class StateEncoder(nn.Module):
         party_emb = mx.broadcast_to(self.party(self._party_ids)[None, :, :], (batch, len(PARTIES), 32))
         party_toks = self.party_proj(mx.concatenate([party_emb, s["parties"]], axis=-1))
 
+        hand_sum, hand_sum_mask = self.hand_summary(hand_emb, hand_mask)
+        my_tab_h = tab_h[:, 0]
+        my_tab_mask = tableau_mask[:, 0]
+        my_tab_sum, my_tab_sum_mask = self.my_tab_summary(my_tab_h, my_tab_mask)
+
+        opp_tab_h = tab_h[:, 1:].reshape(batch, -1, tab_h.shape[-1])
+        opp_tab_mask = tableau_mask[:, 1:].reshape(batch, -1)
+        opp_tab_sum, opp_tab_sum_mask = self.opp_tab_summary(opp_tab_h, opp_tab_mask)
+
         entities = mx.concatenate([
             global_tok, cards_tok, board_tok, player_toks, milestone_toks, award_toks, colony_toks, party_toks,
+            hand_sum, my_tab_sum, opp_tab_sum,
         ], axis=1)
         entity_mask = mx.concatenate([
             ones, ones, ones, player_mask, milestone_mask, award_mask, colony_mask, party_mask,
+            hand_sum_mask, my_tab_sum_mask, opp_tab_sum_mask,
         ], axis=1)
 
         for block in self.blocks:
             entities = block(entities, entity_mask)
-        return self.final_norm(entities), entity_mask
+        entities = self.final_norm(entities)
+
+        hand_mem = self.hand_mem_norm(self.hand_mem_proj(hand_emb) + self.mem_role(self._role_hand)[None, :, :])
+        my_tab_mem = self.my_tab_mem_norm(self.my_tab_mem_proj(my_tab_h) + self.mem_role(self._role_my_tab)[None, :, :])
+        pending_mem = self.pending_mem_norm(self.pending_mem_proj(pending_emb) + self.mem_role(self._role_pending)[None, :, :])
+
+        choice_memory = mx.concatenate([entities, hand_mem, my_tab_mem, pending_mem], axis=1)
+        choice_memory_mask = mx.concatenate([entity_mask, hand_mask, my_tab_mask, pending_mask], axis=1)
+        return entities, entity_mask, choice_memory, choice_memory_mask
 
 
 class ChoiceEncoder(nn.Module):
@@ -320,11 +389,11 @@ class PolicyValueNet(nn.Module):
         """Returns choice logits `[B, C]` (padding at -1e9) and value outputs `[B, 3]`."""
         state = {k[len("state_"):]: v for k, v in batch.items() if k.startswith("state_")}
         choices = {k[len("choice_"):]: v for k, v in batch.items() if k.startswith("choice_")}
-        entities, entity_mask = self.state_encoder(state, batch["prompt"])
+        entities, entity_mask, choice_memory, choice_memory_mask = self.state_encoder(state, batch["prompt"])
         c = self.choice_encoder(choices)
         choice_mask = batch["choice_mask"]
         for block in self.choice_blocks:
-            c = block(c, entities, entity_mask, choice_mask)
+            c = block(c, choice_memory, choice_memory_mask, choice_mask)
         logits = self.scorer(self.scorer_norm(c)).squeeze(-1)
         logits = mx.where(choice_mask > 0, logits, NEG_INF)
         val_in = mx.concatenate([entities[:, 0], entities[:, 3], masked_mean(entities, entity_mask)], axis=-1)

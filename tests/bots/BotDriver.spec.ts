@@ -96,6 +96,7 @@ describe('BotDriver', () => {
     const offered = new Map<Color, Array<string>>();
     const model: IModel = {
       description: 'a model that checks what each seat is shown',
+      name: 'seat-checker',
       async choose(decision: BotDecision): Promise<number> {
         const seat = game.players.find((player) => player.color === decision.color);
         expect(seat).is.not.undefined;
@@ -167,6 +168,7 @@ describe('BotDriver', () => {
     // Policy slightly prefers passing, but value head rewards raising TR/temperature.
     const model: IModel = {
       description: 'value-guided test model',
+      name: 'value-guided',
       async choose(): Promise<number> {
         return passIdx;
       },
@@ -204,6 +206,76 @@ describe('BotDriver', () => {
     expect(game.getTemperature()).eq(tempBefore);
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '0'})).is.undefined;
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1'})?.topK).eq(4);
+    expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1'})?.depth).eq(2);
+    expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '1ply'})?.depth).eq(1);
     expect(lookaheadFromEnvironment({TMBOT_LOOKAHEAD: '6'})?.topK).eq(6);
+  });
+
+  it('uses 2-action turn lookahead to discover discount play-order combos (Earth Catapult -> Sponsors)', async () => {
+    const {EarthCatapult} = await import('@/server/cards/base/EarthCatapult');
+    const {Sponsors} = await import('@/server/cards/base/Sponsors');
+    const [game, player] = testGame(2);
+    game.generation = 2;
+    game.phase = Phase.ACTION;
+    // With 27 M€: Earth Catapult (23) -> Sponsors (6 - 2 = 4) plays BOTH cards in one turn,
+    // whereas Sponsors (6) first leaves 21 M€ and cannot afford Earth Catapult (23)!
+    player.megaCredits = 27;
+    player.cardsInHand = [new EarthCatapult(), new Sponsors()];
+    player.takeAction();
+    const input = player.getWaitingFor();
+    expect(input).is.not.undefined;
+    const choices = expand(input!, player);
+    const ecIdx = choices.findIndex((c) => c.label.includes('Earth Catapult'));
+    const spIdx = choices.findIndex((c) => c.label.includes('Sponsors'));
+    expect(ecIdx).is.greaterThanOrEqual(0);
+    expect(spIdx).is.greaterThanOrEqual(0);
+
+    // Policy slightly prefers Sponsors first, and value head rewards having more cards + MC production in play.
+    const model: IModel = {
+      description: '2-ply combo test model',
+      name: '2-ply-combo',
+      async choose(): Promise<number> {
+        return spIdx;
+      },
+      async score(decision: BotDecision): Promise<ModelScore> {
+        const logits = new Float32Array(decision.choices.length).fill(-10);
+        decision.choices.forEach((c, i) => {
+          if (c.label.includes('Sponsors')) {
+            logits[i] = 0.15;
+          } else if (c.label.includes('Earth Catapult')) {
+            logits[i] = 0.0;
+          } else if (c.label === 'End Turn' || c.label === 'Pass for this generation') {
+            logits[i] = -0.2;
+          }
+        });
+        const me = decision.observation.players[0];
+        const playedCount = me?.tableau.length ?? 0;
+        const mcProd = me?.production.megacredits ?? 0;
+        // Centered around 0: 1-ply favors Sponsors (+2 MC prod) over Earth Catapult (+0 MC prod),
+        // while 2-ply discovers Earth Catapult -> Sponsors (2 cards + 2 MC prod).
+        const winLogit = (playedCount - 1) * 1.8 + mcProd * 0.35 - 0.5;
+        return {logits, value: new Float32Array([winLogit, 0, winLogit])};
+      },
+    };
+    const decision: BotDecision = {
+      gameId: game.id,
+      step: 0,
+      generation: game.generation,
+      phase: game.phase,
+      color: player.color,
+      prompt: 'Take your first action',
+      choices: choices.map((c) => ({label: c.label, response: c.response})),
+      observation: observe(game, player),
+    };
+
+    const picked1Ply = await chooseWithLookahead(model, decision, {game, player, input: input!, choices}, {...DEFAULT_LOOKAHEAD, depth: 1});
+    expect(picked1Ply).eq(spIdx);
+
+    const picked2Ply = await chooseWithLookahead(model, decision, {game, player, input: input!, choices}, DEFAULT_LOOKAHEAD);
+    expect(picked2Ply).eq(ecIdx);
+    // Live game must remain untouched.
+    expect(player.megaCredits).eq(27);
+    expect(player.cardsInHand.length).eq(2);
+    expect(player.tableau.length).eq(0);
   });
 });

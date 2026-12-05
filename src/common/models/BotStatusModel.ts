@@ -2,4 +2,6 @@
 export type BotStatusModel = {
   /** True when a model plays the seats named "tmbot...". */
   enabled: boolean;
+  /** Which model plays them, e.g. `v2-ppo-val@3f2a1b9`, when one does. */
+  model?: string;
 };

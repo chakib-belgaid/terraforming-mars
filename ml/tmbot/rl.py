@@ -59,7 +59,7 @@ def _worker_game_counts(games: int, workers: int, players: Sequence[int]) -> lis
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
-             draft: bool = False, boards: Sequence[str] = ("tharsis",)) -> list[Path]:
+             draft: bool = False, boards: Sequence[str] = ("tharsis",), draft_mix: bool = False) -> list[Path]:
     """Plays `games` games in `workers` processes, cycling through `opponents` and table sizes `players`,
     with the games taking `boards` in turn; returns the logs."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -72,13 +72,19 @@ def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_see
         # Each table size gets an equal share of workers, and its workers face different opponents.
         size = players[worker % len(players)]
         opponent = opponents[(worker // len(players) + worker % len(players)) % len(opponents)]
-        label = Path(opponent[len("model:"):]).name if opponent.startswith("model:") else opponent.replace(":", "")
+        use_draft = (worker % 2 == 0) if draft_mix else draft
+        if opponent.startswith("model:"):
+            label = Path(opponent[len("model:"):]).name
+        elif opponent.startswith("onnx:"):
+            label = "onnx_" + Path(opponent[len("onnx:"):]).name
+        else:
+            label = opponent.replace(":", "")
         path = out_dir / f"selfplay-{seed:08d}-{label}-{size}p.jsonl.gz"
         processes.append(subprocess.Popen([
             sys.executable, "-m", "tmbot.selfplay", "--model", str(model_dir), "--games", str(count),
             "--seed", str(seed), "--opponent", opponent, "--out", str(path), "--temperature", str(temperature),
             "--expansions", expansions, "--players", str(size), "--boards", ",".join(boards),
-            *(["--draft"] if draft else []),
+            *(["--draft"] if use_draft else []),
         ], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True))
         paths.append(path)
         seed += count
@@ -150,9 +156,11 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         normalize: bool = True, league: bool = False, expansions: str = "corpera", players: Sequence[int] = (2,),
         draft: bool = False, boards: Sequence[str] = ("tharsis",), backend: str = "mlx",
         ppo_clip: float = 0.2, entropy_coef: float = 0.01, value_replay: int = 2,
-        batch_size: int = 256) -> list[dict[str, float]]:
-    """Runs the loop. With `league`, earlier checkpoints (plus the start anchor) join the opponents,
-    and each new model is also scored head to head against the run's starting model."""
+        batch_size: int = 256, lam_long: float | None = None,
+        extra_opponents: Sequence[str] = (), draft_mix: bool = False) -> list[dict[str, float]]:
+    """Runs the loop. With `league`, earlier checkpoints (plus the start anchor and any
+    `extra_opponents`) join the opponents, and each new model is also scored head to head against
+    the run's starting model."""
     fine_tune = trainer(backend)
     out.mkdir(parents=True, exist_ok=True)
     history_path = out / "history.jsonl"
@@ -170,17 +178,18 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
     recent_shards: list[Path] = []
     for iteration in range(1, iterations + 1):
         work = out / f"work-{iteration:02d}"
-        opponents: list[str] = list(OPPONENTS)
+        opponents: list[str] = [*OPPONENTS, *extra_opponents]
         if league:
             # Keep the start anchor plus the two most recent checkpoints to avoid rock-paper-scissors cycling.
             all_past = sorted(out.glob("iter-*"))[:-1]
             past = ([start] + [p for p in all_past[-2:] if p != start]) if all_past else [start]
-            opponents = ["self", "heuristic", *(f"model:{p}" for p in past)]
+            opponents = ["self", "heuristic", *extra_opponents, *(f"model:{p}" for p in past)]
         logs = generate(current, work / "raw", games, workers,
-                        seed + iteration * 1_000_000, temperature, opponents, expansions, players, draft, boards)
+                        seed + iteration * 1_000_000, temperature, opponents, expansions, players, draft, boards,
+                        draft_mix=draft_mix)
         cards = CardTable.load(current / "cards.json")
         shards = work / "shards"
-        build(logs, shards, cards, lam=lam)
+        build(logs, shards, cards, lam=lam, lam_long=lam_long)
         shutil.copy(current / "cards.json", shards / "cards.json")
         nxt = out / f"iter-{iteration:02d}"
         replay_dirs = recent_shards[-value_replay:] if value_replay > 0 else []
@@ -229,22 +238,29 @@ def main() -> None:
                         help="seed base for self-play; give each run its own, e.g. 20000000 for a second run")
     parser.add_argument("--lam", type=float, default=0.8,
                         help="GAE lambda: 1 credits every move with the final result, lower credits value changes")
+    parser.add_argument("--lam-long", type=float, default=0.0,
+                        help="Optional second long-horizon GAE lambda blended 50/50 with --lam (e.g. 0.985)")
+    parser.add_argument("--extra-opponents", default="",
+                        help="Comma-separated extra opponents for self-play (e.g. engine,engine:3,onnx:ml/models/v2-ppo-full)")
     parser.add_argument("--normalize", action="store_true", help="normalize advantages per table size")
     parser.add_argument("--expansions", default="corpera",
                         help='expansions for self-play and evaluation; one ending in "?" is on in about half the games')
     parser.add_argument("--players", type=lambda text: tuple(int(n) for n in text.split(",")), default=(2,),
                         help="players per game in self-play and evaluation, or several sizes, e.g. 3,4,5")
     parser.add_argument("--draft", action="store_true", help="use the draft variant in self-play and evaluation")
+    parser.add_argument("--draft-mix", action="store_true", help="alternate draft and no-draft across self-play workers")
     parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
                         help='boards for self-play and evaluation, e.g. "tharsis,amazonis planitia"')
     parser.add_argument("--league", action="store_true",
                         help="also play recent checkpoints of this run, and score each model against the start")
     parser.add_argument("--backend", choices=("mlx", "torch"), default="mlx", help="what fine-tunes the model")
     args = parser.parse_args()
+    extra = tuple(s.strip() for s in args.extra_opponents.split(",") if s.strip())
+    lam_long = args.lam_long if args.lam_long > 0 else None
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
         args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions,
         args.players, args.draft, args.boards, args.backend, args.ppo_clip, args.entropy, args.value_replay,
-        args.batch_size)
+        args.batch_size, lam_long=lam_long, extra_opponents=extra, draft_mix=args.draft_mix)
 
 
 if __name__ == "__main__":

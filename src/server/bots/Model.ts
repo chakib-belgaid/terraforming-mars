@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type * as Ort from 'onnxruntime-web';
@@ -20,6 +21,8 @@ export type ModelScore = {
 export interface IModel {
   /** Where the model runs, for log messages. */
   readonly description: string;
+  /** Which model this is, for the interface's debug tag. */
+  readonly name: string;
   /** Picks the index of one of `decision.choices`; rejects when the model cannot answer. */
   choose(decision: BotDecision): Promise<number>;
   /** Optional raw logits and value head outputs, used by 1-ply value-head lookahead. */
@@ -53,6 +56,10 @@ export class ServiceModel implements IModel {
     return `model service at ${this.url}`;
   }
 
+  public get name(): string {
+    return `service ${this.url}`;
+  }
+
   public async choose(decision: BotDecision): Promise<number> {
     const response = await this.fetchFn(`${this.url}/decide`, {
       method: 'POST',
@@ -69,7 +76,12 @@ export class ServiceModel implements IModel {
   }
 }
 
-type Loaded = {ort: typeof Ort, session: Ort.InferenceSession, cards: CardTable};
+type Loaded = {
+  ort: typeof Ort;
+  session: Ort.InferenceSession;
+  cards: CardTable;
+  expectedLastDim: ReadonlyMap<string, number>;
+};
 
 /**
  * A model exported by ml/tmbot/export_onnx.py, run in this process with ONNX Runtime's WebAssembly build.
@@ -82,10 +94,38 @@ export class OnnxModel implements IModel {
   /** The last run queued; runs go one at a time, as a session answers one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
 
+  private cachedName: string | undefined;
+
   constructor(private readonly dir: string) {}
 
   public get description(): string {
     return `model at ${this.dir}`;
+  }
+
+  /**
+   * The model's name and the start of its `model.onnx` SHA-256, e.g. `v2-ppo-val@3f2a1b9`.
+   *
+   * The name is the one in the directory's `name` file, which images write as they copy a model
+   * out of its directory, or else the directory's own name, with symbolic links like `current` resolved.
+   */
+  public get name(): string {
+    if (this.cachedName === undefined) {
+      const nameFile = path.join(this.dir, 'name');
+      let name: string;
+      try {
+        name = fs.existsSync(nameFile) ? fs.readFileSync(nameFile, 'utf8').trim() : path.basename(fs.realpathSync(this.dir));
+      } catch {
+        name = path.basename(this.dir);
+      }
+      try {
+        const hash = crypto.createHash('sha256').update(fs.readFileSync(path.join(this.dir, 'model.onnx'))).digest('hex');
+        name = `${name}@${hash.substring(0, 7)}`;
+      } catch {
+        // No model.onnx to fingerprint: the name alone.
+      }
+      this.cachedName = name;
+    }
+    return this.cachedName;
   }
 
   private load(): Promise<Loaded> {
@@ -95,16 +135,51 @@ export class OnnxModel implements IModel {
       ort.env.wasm.numThreads = 1;
       const session = await ort.InferenceSession.create(fs.readFileSync(path.join(this.dir, 'model.onnx')));
       const cards = new CardTable(JSON.parse(fs.readFileSync(path.join(this.dir, 'cards.json'), 'utf8')));
-      return {ort, session, cards};
+      const expectedLastDim = new Map<string, number>();
+      const metaList = (session as unknown as {inputMetadata?: ReadonlyArray<{name?: string, shape?: ReadonlyArray<unknown>}>}).inputMetadata;
+      if (Array.isArray(metaList)) {
+        for (const meta of metaList) {
+          if (typeof meta.name === 'string' && Array.isArray(meta.shape) && meta.shape.length > 0) {
+            const last = meta.shape[meta.shape.length - 1];
+            if (typeof last === 'number' && last > 0) {
+              expectedLastDim.set(meta.name, last);
+            }
+          }
+        }
+      }
+      return {ort, session, cards, expectedLastDim};
     })();
     return this.loaded;
   }
 
   public async score(decision: BotDecision): Promise<ModelScore> {
-    const {ort, session, cards} = await this.load();
+    const {ort, session, cards, expectedLastDim} = await this.load();
+    const encoded = encodeDecision(cards, decision);
     const feeds: Record<string, Ort.Tensor> = {};
-    for (const [name, tensor] of Object.entries(encodeDecision(cards, decision))) {
-      feeds[name] = new ort.Tensor(tensor.type, tensor.data, tensor.dims);
+    for (const name of session.inputNames) {
+      const tensor = encoded[name];
+      if (tensor === undefined) {
+        continue;
+      }
+      const dims = [...tensor.dims];
+      const expected = expectedLastDim.get(name);
+      const actual = dims[dims.length - 1];
+      if (expected !== undefined && expected < actual) {
+        // Slice trailing appended features so older ONNX models (e.g. v2) keep working cleanly.
+        const rows = tensor.data.length / actual;
+        const sliced = tensor.type === 'float32' ? new Float32Array(rows * expected) : new Int32Array(rows * expected);
+        for (let r = 0; r < rows; r++) {
+          const src = r * actual;
+          const dst = r * expected;
+          for (let c = 0; c < expected; c++) {
+            sliced[dst + c] = tensor.data[src + c];
+          }
+        }
+        dims[dims.length - 1] = expected;
+        feeds[name] = new ort.Tensor(tensor.type, sliced, dims);
+      } else {
+        feeds[name] = new ort.Tensor(tensor.type, tensor.data, dims);
+      }
     }
     const run = this.queue.then(() => session.run(feeds, ['logits', 'value']));
     this.queue = run.catch(() => undefined);

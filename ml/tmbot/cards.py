@@ -48,6 +48,11 @@ def card_features(record: dict[str, Any]) -> list[float]:
     """Turns one exported card record into a fixed-length feature list, roughly in [0, 1]."""
     req = record["requirements"]
     tags = [record["tags"].count(t) for t in TAGS]
+    tag_discounts = record.get("tagDiscounts") or {}
+    req_tags = req.get("tagCounts") or {}
+    triggers = record.get("triggers") or {}
+    trigger_tags = set(triggers.get("triggerTags") or ())
+    action_summary = record.get("actionSummary") or {}
     features = [
         record["cost"] / 30,
         *_one_hot(record["type"], CARD_TYPES),
@@ -69,6 +74,27 @@ def card_features(record: dict[str, Any]) -> list[float]:
         *(record["stock"][u] / 10 for u in UNITS),
         record["tr"] / 3, record["temperature"] / 3, record["oxygen"] / 2, record["venus"] / 3,
         record["oceans"] / 2, record["cities"], record["greeneries"], record["drawCards"] / 3,
+        # v3 semantic features: global/tag discounts, specific tag requirements, VP tag, triggers, action summary.
+        (record.get("globalDiscount") or 0) / 4,
+        *((tag_discounts.get(t) or 0) / 4 for t in TAGS),
+        *((req_tags.get(t) or 0) / 5 for t in TAGS),
+        *_one_hot(record.get("vpTag"), TAGS),
+        1.0 if triggers.get("onCardPlayed") else 0.0,
+        1.0 if triggers.get("onTilePlaced") else 0.0,
+        1.0 if triggers.get("onResourceAdded") else 0.0,
+        1.0 if triggers.get("onGlobalParam") else 0.0,
+        1.0 if triggers.get("onStandardProject") else 0.0,
+        (triggers.get("globalReqBonus") or 0) / 2,
+        *(1.0 if t in trigger_tags else 0.0 for t in TAGS),
+        1.0 if action_summary.get("drawsCard") else 0.0,
+        1.0 if action_summary.get("addsResourceHere") else 0.0,
+        1.0 if action_summary.get("addsResourceOther") else 0.0,
+        1.0 if action_summary.get("addsAnimal") else 0.0,
+        1.0 if action_summary.get("addsMicrobe") else 0.0,
+        1.0 if action_summary.get("addsFloater") else 0.0,
+        1.0 if action_summary.get("raisesGlobal") else 0.0,
+        1.0 if action_summary.get("gainsMc") else 0.0,
+        1.0 if action_summary.get("isEngineCard") else 0.0,
     ]
     return [float(x) for x in features]
 

@@ -26,12 +26,14 @@ import {Payment} from '@/common/inputs/Payment';
 import {SpendableResource} from '@/common/inputs/Spendable';
 import {Units} from '@/common/Units';
 import {CardType} from '@/common/cards/CardType';
+import {CardResource} from '@/common/CardResource';
 import {Tag} from '@/common/cards/Tag';
 import {TileType} from '@/common/TileType';
 import {SpaceBonus} from '@/common/boards/SpaceBonus';
 import {SpaceType} from '@/common/boards/SpaceType';
 import {AWARD_COSTS, MILESTONE_COST} from '@/common/constants';
 import {SeededRandom} from '@/common/utils/Random';
+import {asArray} from '@/common/utils/utils';
 import {Choice, expand, titleText} from './Choices';
 import {Decision, DecisionContext, IPolicy, seededRandom} from './Policy';
 
@@ -53,9 +55,35 @@ export type HeuristicWeights = {
   standardProject?: number;
   /** Further M€ taken off the city standard project. */
   citySP?: number;
+  /** Extra M€ worth per remaining generation per 1 M€ of global card discount. */
+  discountWeight?: number;
+  /** Extra M€ worth per remaining generation for a card with a card-drawing blue action. */
+  drawActionWeight?: number;
+  /** Extra M€ worth per remaining generation for a card with an ongoing trigger (onCardPlayed/onTilePlaced/onResourceAdded). */
+  triggerWeight?: number;
+  /** Worth of drawing one card in M€ (default 3). */
+  cardDrawValue?: number;
+  /** Minimum global progress fraction [0, 1] before funding awards without a large lead (default 0). */
+  awardMinProgress?: number;
+  /** Ordering bonus when playing an enabler/discount/trigger while other cards remain in hand. */
+  playEnablerFirstBonus?: number;
 };
 
 export const DEFAULT_WEIGHTS: HeuristicWeights = {tempo: 6, leaderTempo: 6};
+
+/** Engine-building heuristic preset: keeps solid tempo while prioritizing card draw, discounts, triggers, and patient award timing. */
+export const ENGINE_WEIGHTS: HeuristicWeights = {
+  tempo: 6,
+  leaderTempo: 6,
+  engine: 0,
+  accrual: 10,
+  discountWeight: 1.0,
+  drawActionWeight: 1.6,
+  triggerWeight: 0.6,
+  cardDrawValue: 3.8,
+  awardMinProgress: 0.50,
+  playEnablerFirstBonus: 3.5,
+};
 
 /** Global parameter steps a 2-player game typically completes per generation, before any are observed. */
 const MIN_STEPS_PER_GENERATION = 4;
@@ -225,7 +253,8 @@ export class Valuation {
     }
     if (behavior.drawCard !== undefined) {
       const draw = behavior.drawCard;
-      total += typeof draw === 'number' ? draw * 3 : (draw.keep ?? this.count(draw.count, card)) * 3.5;
+      const drawVal = this.weights.cardDrawValue ?? 3;
+      total += typeof draw === 'number' ? draw * drawVal : (draw.keep ?? this.count(draw.count, card)) * (drawVal + 0.5);
     }
     total += this.count(behavior.addResources, card) * this.resourceOn(card);
     if (behavior.addResourcesToAnyCard !== undefined) {
@@ -302,6 +331,30 @@ export class Valuation {
     }
     if (isIActionCard(card)) {
       total += this.generationsLeft * (this.weights.engine ?? 0);
+      if ((this.weights.drawActionWeight ?? 0) > 0) {
+        const actionBeh = (card as {properties?: {action?: Behavior}}).properties?.action;
+        const draws = actionBeh?.drawCard !== undefined ||
+          (card.name === 'Inventors\' Guild' || card.name === 'Business Network' || card.name === 'Restricted Area' || card.name === 'Hi-Tech Lab');
+        if (draws) {
+          total += this.generationsLeft * (this.weights.drawActionWeight ?? 0);
+        }
+      }
+    }
+    if ((this.weights.discountWeight ?? 0) > 0 && card.cardDiscount !== undefined) {
+      for (const d of asArray(card.cardDiscount)) {
+        const factor = d.tag === undefined ? 1.0 : 0.4;
+        total += d.amount * factor * this.generationsLeft * (this.weights.discountWeight ?? 0);
+      }
+    }
+    if ((this.weights.triggerWeight ?? 0) > 0) {
+      const hasTrigger =
+        typeof card.onCardPlayed === 'function' ||
+        typeof card.onCardPlayedByAnyPlayer === 'function' ||
+        typeof card.onTilePlaced === 'function' ||
+        typeof card.onResourceAdded === 'function';
+      if (hasTrigger) {
+        total += this.generationsLeft * (this.weights.triggerWeight ?? 0);
+      }
     }
     if (card.behavior === undefined && card.victoryPoints === undefined && card.type !== CardType.ACTIVE) {
       // Nothing to read; assume the card is fairly priced.
@@ -395,6 +448,14 @@ export class Valuation {
     }
     const mine = award.getScore(this.player);
     const best = Math.max(...this.game.players.filter((p) => p !== this.player).map((p) => award.getScore(p)), 0);
+    const minProgress = this.weights.awardMinProgress ?? 0;
+    if (minProgress > 0) {
+      const {done, left} = Valuation.stepsLeft(this.game);
+      const progress = (done + left) > 0 ? done / (done + left) : 1;
+      if (progress < minProgress && mine - best < 6) {
+        return -25;
+      }
+    }
     const chance = mine > best ? 0.75 : mine === best ? 0.4 : 0.1;
     const second = this.game.players.length > 2 ? (1 - chance) * 0.5 * 2 : 0;
     const cost = AWARD_COSTS[this.game.fundedAwards.length] ?? AWARD_COSTS[AWARD_COSTS.length - 1];
@@ -489,7 +550,26 @@ export class HeuristicPolicy implements IPolicy {
       if (card === undefined) {
         return 0;
       }
-      const worth = isIStandardProjectCard(card) ? v.standardProject(card) : v.card(card);
+      let worth = isIStandardProjectCard(card) ? v.standardProject(card) : v.card(card);
+      // Engine style: play enablers/discounts/triggers before other cards in hand, and hold animal-delivery events until an animal target exists.
+      if ((this.weights.playEnablerFirstBonus ?? 0) > 0) {
+        const isEnabler =
+          card.cardDiscount !== undefined ||
+          typeof card.onCardPlayed === 'function' ||
+          typeof card.onCardPlayedByAnyPlayer === 'function' ||
+          typeof card.onTilePlaced === 'function' ||
+          card.resourceType === CardResource.ANIMAL;
+        if (isEnabler && v.player.cardsInHand.length > 1) {
+          worth += this.weights.playEnablerFirstBonus ?? 0;
+        }
+        if (
+          v.generationsLeft > 2 &&
+          (card.name === 'Large Convoy' || card.name === 'Imported Hydrogen' || card.name === 'Imported Nitrogen') &&
+          v.player.getResourceCards(CardResource.ANIMAL).length === 0
+        ) {
+          worth -= 18;
+        }
+      }
       return worth - v.payment(response.payment);
     }
     if (input instanceof SelectOption) {
@@ -552,7 +632,16 @@ export class HeuristicPolicy implements IPolicy {
     const lower = title.toLowerCase();
     const project = (card: ICard) => v.hand(card as IProjectCard);
     if (input.config.selectBlueCardAction) {
-      return cards.reduce((acc, card) => acc + (card.resourceType !== undefined ? v.resourceOn(card) : 0) + 3, 0);
+      return cards.reduce((acc, card) => {
+        let bonus = (card.resourceType !== undefined ? v.resourceOn(card) : 0) + 3;
+        if ((this.weights.drawActionWeight ?? 0) > 0) {
+          const actionBeh = (card as {properties?: {action?: Behavior}}).properties?.action;
+          if (actionBeh?.drawCard !== undefined || card.name === 'Inventors\' Guild' || card.name === 'Business Network' || card.name === 'Restricted Area') {
+            bonus += 5;
+          }
+        }
+        return acc + bonus;
+      }, 0);
     }
     if (title === 'Sell patents') {
       return cards.reduce((acc, card) => acc + 1 - Math.max(0, project(card)), 0);

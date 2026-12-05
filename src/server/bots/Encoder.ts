@@ -26,6 +26,10 @@ const TAGS = [
 ];
 const UNITS = ['megacredits', 'steel', 'titanium', 'plants', 'energy', 'heat'] as const;
 const EXPANSIONS = ['corpera', 'prelude', 'prelude2', 'venus', 'colonies', 'turmoil', 'promo', 'draft'];
+const BOARDS = [
+  'tharsis', 'hellas', 'elysium', 'arabia terra', 'vastitas borealis', 'amazonis planitia',
+  'terra cimmeria', 'utopia planitia',
+];
 const PHASES = [
   'initial_drafting', 'preludes', 'ceos', 'research', 'drafting', 'action', 'production',
   'solar', 'intergeneration', 'end',
@@ -60,8 +64,9 @@ export const TILE_CITY = 3;
 export const TILE_OTHER = 4;
 
 export const GLOBAL_FEATURES =
-  7 + 7 + EXPANSIONS.length + PHASES.length + (PARTIES.length + 1) + (PARTIES.length + 1) + (MAX_PLAYERS + 2);
-export const PLAYER_FEATURES = 2 + 2 * UNITS.length + 2 + TAGS.length + 7;
+  7 + 7 + EXPANSIONS.length + PHASES.length + (PARTIES.length + 1) + (PARTIES.length + 1) + (MAX_PLAYERS + 2) +
+  6 + (BOARDS.length + 1);
+export const PLAYER_FEATURES = 2 + 2 * UNITS.length + 2 + TAGS.length + 7 + 6;
 export const MILESTONE_FEATURES = MAX_PLAYERS + 3;
 export const AWARD_FEATURES = MAX_PLAYERS + 3;
 export const COLONY_FEATURES = MAX_PLAYERS + 4;
@@ -81,7 +86,8 @@ export const ADJACENT = SPACE_BONUS + SPACE_BONUSES.length + 1;
 export const PARTY = ADJACENT + ADJACENCY.length; // 6 party one-hot + 5 live party stats
 export const COLONY = PARTY + PARTIES.length + 5; // has_colony, track/6, traded, my_colonies/3, opp_colonies/3
 export const MA_CONTEXT = COLONY + 5; // is_claim_milestone, is_fund_award, my_score/20, my_lead/20, is_leading, cost/20
-export const CHOICE_FEATURES = MA_CONTEXT + 6;
+export const ACTION_CTX = MA_CONTEXT + 6; // is_play_card, is_draft_pick, is_buy_card, is_blue_action, is_pass_or_end, draft_pack_size
+export const CHOICE_FEATURES = ACTION_CTX + 6;
 
 /** One model input: its values in row-major order and the shape they fill. */
 export type Tensor =
@@ -111,6 +117,7 @@ export type ChoiceContext = {
   colonies?: ReadonlyArray<ColonyObservation>;
   turmoil?: TurmoilObservation;
   rulingParty?: string;
+  phase?: string;
 };
 
 function floats(dims: ReadonlyArray<number>): Tensor & {type: 'float32'} {
@@ -262,7 +269,7 @@ export function choiceSkeleton(label: string, response: unknown): string {
   return [...parts.slice(0, -1), tail].join('|').replace(DIGITS, '#');
 }
 
-function playerFeatures(player: Observation['players'][number], isFirst: boolean): Array<number> {
+function playerFeatures(player: Observation['players'][number], isFirst: boolean, vpDiff: number): Array<number> {
   const tags: Partial<Record<string, number>> = player.tags;
   return [
     player.terraformRating / 50,
@@ -279,11 +286,27 @@ function playerFeatures(player: Observation['players'][number], isFirst: boolean
     player.tableau.length / 40,
     isFirst ? 1 : 0,
     1,
+    // v3 appended engine summary and VP standing features.
+    (player.cardDiscount ?? 0) / 6,
+    (player.engineCards ?? 0) / 15,
+    (player.animalTargets ?? 0) / 4,
+    (player.microbeTargets ?? 0) / 4,
+    (player.floaterTargets ?? 0) / 4,
+    vpDiff / 50,
   ];
 }
 
 function oneHot(value: string | undefined, vocabulary: ReadonlyArray<string>): Array<number> {
   return vocabulary.map((v) => value === v ? 1 : 0);
+}
+
+function oneHotWithOther(value: string | undefined, vocabulary: ReadonlyArray<string>): Array<number> {
+  if (value === undefined || value === '') {
+    return new Array<number>(vocabulary.length + 1).fill(0);
+  }
+  const hits = vocabulary.map((v) => value === v ? 1 : 0);
+  hits.push(hits.some((x) => x > 0) ? 0 : 1);
+  return hits;
 }
 
 /** Encodes an `Observation` into the model's state arrays, each without a batch axis. */
@@ -322,6 +345,19 @@ export function encodeState(
   const fundedCount = obs.awardFundedCount ?? obs.awards.filter((a) => a.fundedBy !== undefined).length;
   const fundingCost = obs.awardFundingCost ?? 0;
 
+  const maxTemp = obs.maxTemperature ?? 8;
+  const maxOx = obs.maxOxygen ?? 14;
+  const maxOc = obs.maxOceans ?? 9;
+  const stepsLeftTemp = Math.max(0, (maxTemp - obs.temperature) / 2);
+  const stepsLeftOx = Math.max(0, maxOx - obs.oxygen);
+  const stepsLeftOc = Math.max(0, maxOc - obs.oceans);
+  const totalStepsLeft = stepsLeftTemp + stepsLeftOx + stepsLeftOc;
+  const totalMaxSteps = (maxTemp + 30) / 2 + maxOx + maxOc;
+  const stepsDone = Math.max(0, totalMaxSteps - totalStepsLeft);
+  const progressFrac = totalMaxSteps > 0 ? stepsDone / totalMaxSteps : 1;
+  const rate = Math.max(4, stepsDone / Math.max(obs.generation - 1, 1));
+  const estGensLeft = Math.min(15, Math.max(1, Math.ceil(totalStepsLeft / rate)));
+
   const globals = floats([GLOBAL_FEATURES]);
   globals.data.set([
     obs.generation / 20,
@@ -345,6 +381,14 @@ export function encodeState(
     ...oneHot(dominantParty, PARTIES),
     dominantParty === undefined ? 1 : 0,
     ...chairmanVec,
+    // v3 appended board-aware remaining steps and board identity.
+    stepsLeftTemp / 22,
+    stepsLeftOx / 18,
+    stepsLeftOc / 15,
+    totalStepsLeft / 55,
+    progressFrac,
+    estGensLeft / 15,
+    ...oneHotWithOther(obs.boardName, BOARDS),
   ]);
 
   const playerRows = floats([MAX_PLAYERS, PLAYER_FEATURES]);
@@ -353,7 +397,20 @@ export function encodeState(
   const tableauTapped = floats([MAX_PLAYERS, MAX_TABLEAU]);
   const playerMask = floats([MAX_PLAYERS]);
   players.forEach((player, i) => {
-    playerRows.data.set(playerFeatures(player, firstPlayer !== undefined && player.color === firstPlayer), i * PLAYER_FEATURES);
+    let vpDiff = 0;
+    if (players.length > 1) {
+      let bestOther = -Infinity;
+      for (let j = 0; j < players.length; j++) {
+        if (j !== i && players[j].victoryPoints > bestOther) {
+          bestOther = players[j].victoryPoints;
+        }
+      }
+      vpDiff = player.victoryPoints - bestOther;
+    }
+    playerRows.data.set(
+      playerFeatures(player, firstPlayer !== undefined && player.color === firstPlayer, vpDiff),
+      i * PLAYER_FEATURES,
+    );
     playerMask.data[i] = 1;
     player.tableau.slice(0, MAX_TABLEAU).forEach((card, j) => {
       tableau.data[i * MAX_TABLEAU + j] = cards.id(card.name);
@@ -517,6 +574,8 @@ export function encodeChoices(
   const dominantParty = turmoil?.dominantParty;
   const partiesByName = new Map((turmoil?.parties ?? []).map((p) => [p.name, p]));
   const fundingCost = context.awardFundingCost ?? 0;
+  const phase = context.phase;
+  const isDraftPhase = phase === 'drafting' || phase === 'initial_drafting';
 
   const n = choices.length;
   const kind = ints([n]);
@@ -709,6 +768,12 @@ export function encodeChoices(
     if (typeIndex >= 0) {
       row[at + TYPE + typeIndex] = 1;
     }
+    row[at + ACTION_CTX] = leafType === 'projectCard' ? 1 : 0;
+    row[at + ACTION_CTX + 1] = (isDraftPhase && leafType === 'card') ? 1 : 0;
+    row[at + ACTION_CTX + 2] = (phase === 'research' && leafType === 'card') ? 1 : 0;
+    row[at + ACTION_CTX + 3] = label.startsWith('Perform an action from a played card') ? 1 : 0;
+    row[at + ACTION_CTX + 4] = (label === 'Pass for this generation' || label === 'End Turn') ? 1 : 0;
+    row[at + ACTION_CTX + 5] = isDraftPhase ? choices.length / 4 : 0;
   });
   return {kind, cards: cardIds, colony, entity_name: entityName, numeric};
 }
@@ -734,6 +799,7 @@ export function encodeDecision(cards: CardTable, decision: EncodableDecision): M
     colonies: obs.colonies,
     turmoil: obs.turmoil,
     rulingParty: obs.rulingParty,
+    phase: obs.phase,
   };
   for (const [key, tensor] of Object.entries(encodeChoices(cards, decision.choices, context))) {
     inputs[`choice_${key}`] = batchOfOne(tensor);

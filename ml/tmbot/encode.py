@@ -8,6 +8,7 @@ multi-amount distributions, targeted players, and live milestone/award context.
 
 from __future__ import annotations
 
+import math
 import re
 import zlib
 from typing import Any, Mapping, Sequence
@@ -30,6 +31,10 @@ KIND_BUCKETS = 512
 NAME_BUCKETS = 256
 
 EXPANSIONS = ("corpera", "prelude", "prelude2", "venus", "colonies", "turmoil", "promo", "draft")
+BOARDS = (
+    "tharsis", "hellas", "elysium", "arabia terra", "vastitas borealis", "amazonis planitia",
+    "terra cimmeria", "utopia planitia",
+)
 PHASES = (
     "initial_drafting", "preludes", "ceos", "research", "drafting", "action", "production",
     "solar", "intergeneration", "end",
@@ -95,6 +100,14 @@ def _one_hot(value: str | None, vocabulary: Sequence[str]) -> list[float]:
     return [1.0 if value == v else 0.0 for v in vocabulary]
 
 
+def _one_hot_with_other(value: str | None, vocabulary: Sequence[str]) -> list[float]:
+    if not value:
+        return [0.0] * (len(vocabulary) + 1)
+    hits = [1.0 if value == v else 0.0 for v in vocabulary]
+    hits.append(0.0 if any(hits) else 1.0)
+    return hits
+
+
 def _lead(scores: Sequence[float]) -> float:
     if not scores:
         return 0.0
@@ -105,15 +118,16 @@ def _lead(scores: Sequence[float]) -> float:
 
 GLOBAL_FEATURES = (
     7 + 7 + len(EXPANSIONS) + len(PHASES) + (len(PARTIES) + 1) + (len(PARTIES) + 1) + (MAX_PLAYERS + 2)
+    + 6 + (len(BOARDS) + 1)
 )
-PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 7
+PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 7 + 6
 MILESTONE_FEATURES = MAX_PLAYERS + 3
 AWARD_FEATURES = MAX_PLAYERS + 3
 COLONY_FEATURES = MAX_PLAYERS + 4
 PARTY_FEATURES = 9
 
 
-def _player_features(player: Mapping[str, Any], is_first: bool) -> list[float]:
+def _player_features(player: Mapping[str, Any], is_first: bool, vp_diff: float) -> list[float]:
     stock = player["stock"]
     production = player["production"]
     return [
@@ -131,6 +145,13 @@ def _player_features(player: Mapping[str, Any], is_first: bool) -> list[float]:
         len(player["tableau"]) / 40,
         1.0 if is_first else 0.0,
         1.0,
+        # v3 appended engine summary and VP standing features.
+        (player.get("cardDiscount") or 0) / 6,
+        (player.get("engineCards") or 0) / 15,
+        (player.get("animalTargets") or 0) / 4,
+        (player.get("microbeTargets") or 0) / 4,
+        (player.get("floaterTargets") or 0) / 4,
+        vp_diff / 50,
     ]
 
 
@@ -175,6 +196,19 @@ class StateEncoder:
             funded_count = sum(1 for a in obs["awards"] if a.get("fundedBy") is not None)
         funding_cost = obs.get("awardFundingCost", 0)
 
+        max_temp = obs.get("maxTemperature", 8)
+        max_ox = obs.get("maxOxygen", 14)
+        max_oc = obs.get("maxOceans", 9)
+        steps_left_temp = max(0.0, (max_temp - obs["temperature"]) / 2.0)
+        steps_left_ox = max(0.0, float(max_ox - obs["oxygen"]))
+        steps_left_oc = max(0.0, float(max_oc - obs["oceans"]))
+        total_steps_left = steps_left_temp + steps_left_ox + steps_left_oc
+        total_max_steps = (max_temp + 30) / 2.0 + max_ox + max_oc
+        steps_done = max(0.0, total_max_steps - total_steps_left)
+        progress_frac = (steps_done / total_max_steps) if total_max_steps > 0 else 1.0
+        rate = max(4.0, steps_done / max(obs["generation"] - 1, 1))
+        est_gens_left = min(15.0, max(1.0, float(math.ceil(total_steps_left / rate))))
+
         globals_ = np.asarray([
             obs["generation"] / 20,
             (obs["temperature"] + 30) / 38,
@@ -197,6 +231,14 @@ class StateEncoder:
             *_one_hot(dominant_party, PARTIES),
             1.0 if dominant_party is None else 0.0,
             *chairman_vec,
+            # v3 appended board-aware remaining steps and board identity.
+            steps_left_temp / 22,
+            steps_left_ox / 18,
+            steps_left_oc / 15,
+            total_steps_left / 55,
+            progress_frac,
+            est_gens_left / 15,
+            *_one_hot_with_other(obs.get("boardName"), BOARDS),
         ], dtype=np.float32)
 
         player_features = np.zeros((MAX_PLAYERS, PLAYER_FEATURES), dtype=np.float32)
@@ -204,7 +246,11 @@ class StateEncoder:
         tableau_resources = np.zeros((MAX_PLAYERS, MAX_TABLEAU), dtype=np.float32)
         tableau_tapped = np.zeros((MAX_PLAYERS, MAX_TABLEAU), dtype=np.float32)
         for i, player in enumerate(players):
-            player_features[i] = _player_features(player, first_player is not None and player["color"] == first_player)
+            other_vps = [p["victoryPoints"] for j, p in enumerate(players) if j != i]
+            vp_diff = float(player["victoryPoints"] - max(other_vps)) if other_vps else 0.0
+            player_features[i] = _player_features(
+                player, first_player is not None and player["color"] == first_player, vp_diff,
+            )
             for j, card in enumerate(player["tableau"][:MAX_TABLEAU]):
                 tableau[i, j] = self.cards.id(card["name"])
                 tableau_resources[i, j] = card["resources"] / 5
@@ -339,7 +385,8 @@ _ADJACENCY = _SPACE_BONUS + len(SPACE_BONUSES) + 1
 _PARTY = _ADJACENCY + len(ADJACENCY)  # 6 party one-hot + 5 live party stats
 _COLONY = _PARTY + len(PARTIES) + 5  # has_colony, track/6, traded, my_colonies/3, opp_colonies/3
 _MA_CONTEXT = _COLONY + 5  # is_claim_milestone, is_fund_award, my_score/20, my_lead/20, is_leading, cost/20
-CHOICE_FEATURES = _MA_CONTEXT + 6
+_ACTION_CTX = _MA_CONTEXT + 6  # is_play_card, is_draft_pick, is_buy_card, is_blue_action, is_pass_or_end, draft_pack_size
+CHOICE_FEATURES = _ACTION_CTX + 6
 
 
 def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
@@ -354,6 +401,7 @@ def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
         "colonies": observation.get("colonies") or [],
         "turmoil": observation.get("turmoil"),
         "rulingParty": observation.get("rulingParty"),
+        "phase": observation.get("phase"),
     }
 
 
@@ -426,6 +474,8 @@ class ChoiceEncoder:
         dominant_party = turmoil.get("dominantParty") if turmoil else None
         parties_by_name = {p["name"]: p for p in (turmoil.get("parties") or [])} if turmoil else {}
         funding_cost = float(ctx.get("awardFundingCost") or 0)
+        phase = ctx.get("phase")
+        is_draft_phase = phase in ("drafting", "initial_drafting")
 
         n = len(choices)
         kind = np.zeros(n, dtype=np.int16)
@@ -538,6 +588,12 @@ class ChoiceEncoder:
             row[_SCALARS + 3] = len(walked) / 10
             if leaf_type in INPUT_TYPES:
                 row[_TYPE + INPUT_TYPES.index(leaf_type)] = 1.0
+            row[_ACTION_CTX] = 1.0 if leaf_type == "projectCard" else 0.0
+            row[_ACTION_CTX + 1] = 1.0 if (is_draft_phase and leaf_type == "card") else 0.0
+            row[_ACTION_CTX + 2] = 1.0 if (phase == "research" and leaf_type == "card") else 0.0
+            row[_ACTION_CTX + 3] = 1.0 if label.startswith("Perform an action from a played card") else 0.0
+            row[_ACTION_CTX + 4] = 1.0 if label in ("Pass for this generation", "End Turn") else 0.0
+            row[_ACTION_CTX + 5] = (n / 4.0) if is_draft_phase else 0.0
 
         return {"kind": kind, "cards": cards, "colony": colony, "entity_name": entity_name, "numeric": numeric}
 

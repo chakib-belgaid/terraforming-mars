@@ -2,14 +2,15 @@ import {Phase} from '@/common/Phase';
 import {Game} from '@/server/Game';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {expand, titleText} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
-import {observe} from '@/server/harness/Observation';
+import {describeSpaces, observe} from '@/server/harness/Observation';
 import {DecisionContext} from '@/server/harness/Policy';
 import {BotDecision, IModel, compositeValue} from './Model';
 
-/** Settings for selective 1-ply value-head lookahead. */
+/** Settings for selective 1-ply or 2-action same-turn value-head lookahead. */
 export type LookaheadConfig = {
-  /** Maximum top policy candidates to simulate. */
+  /** Maximum top policy candidates to simulate on ply 1. */
   topK: number;
   /** Skip lookahead when the top policy choice already has probability >= this threshold. */
   maxTopProb: number;
@@ -17,13 +18,19 @@ export type LookaheadConfig = {
   minCandidateProb: number;
   /** Multiplier on `(V(s') - V(s))` added to `log(p_i)`. */
   valueWeight: number;
+  /** Search depth within the player's own turn: 1 for 1-ply, 2 for 2-action same-turn combos. */
+  depth?: number;
+  /** Maximum follow-up actions to simulate on ply 2 when depth >= 2. */
+  secondPlyTopK?: number;
 };
 
 export const DEFAULT_LOOKAHEAD: LookaheadConfig = {
   topK: 4,
-  maxTopProb: 0.85,
-  minCandidateProb: 0.05,
+  maxTopProb: 0.90,
+  minCandidateProb: 0.04,
   valueWeight: 1.5,
+  depth: 2,
+  secondPlyTopK: 3,
 };
 
 /** Parses `TMBOT_LOOKAHEAD` into a `LookaheadConfig`, or undefined when disabled. */
@@ -34,8 +41,11 @@ export function lookaheadFromEnvironment(
   if (raw === undefined || raw === '' || raw === '0' || raw === 'false' || raw === 'off') {
     return undefined;
   }
-  if (raw === '1' || raw === 'true' || raw === 'on') {
+  if (raw === '1' || raw === 'true' || raw === 'on' || raw === '2ply') {
     return {...DEFAULT_LOOKAHEAD};
+  }
+  if (raw === '1ply') {
+    return {...DEFAULT_LOOKAHEAD, depth: 1};
   }
   const n = Number(raw);
   if (Number.isInteger(n) && n >= 2) {
@@ -171,15 +181,23 @@ export async function chooseWithLookahead(
 
   let chosenIdx = bestIdx;
   let chosenScore = Math.log(Math.max(probs[bestIdx], 1e-12));
-  const evaluated = new Set<number>();
+  type EvalEntry = {
+    idx: number;
+    priorLog: number;
+    v1?: number;
+    v2?: number;
+    terminalDelta?: number;
+  };
+  const entries: Array<EvalEntry> = [];
 
   for (const idx of candidates) {
     const response = decision.choices[idx].response;
+    const priorLog = Math.log(Math.max(probs[idx], 1e-12));
     if (response === undefined) {
+      entries.push({idx, priorLog});
       continue;
     }
-    let delta = 0;
-    let weight = config.valueWeight;
+    const entry: EvalEntry = {idx, priorLog};
     try {
       const clone = Game.deserialize(structuredClone(snapshot));
       clone.ephemeral = true;
@@ -193,23 +211,138 @@ export async function chooseWithLookahead(
           clonedPlayer.cardsInHand.length > beforeHandSize;
         if (!drewHidden) {
           if (clone.phase === Phase.END) {
-            delta = terminalCompositeReward(clone, clonedPlayer) - v0;
-            // Exact game-ending VP scores carry no value-head bootstrap error.
-            weight = Math.max(config.valueWeight * 4, 6.0);
+            entry.terminalDelta = terminalCompositeReward(clone, clonedPlayer) - v0;
           } else if (clone.phase === Phase.ACTION && clone.deferredActions.length === 0) {
-            // Only compare states in the same ACTION phase to avoid cross-phase value-head bias.
-            delta = (await evaluateState(model, clone, clonedPlayer)) - v0;
+            const depth = config.depth ?? 1;
+            const nextInput = clonedPlayer.getWaitingFor();
+            const canSecondPly =
+              depth >= 2 &&
+              nextInput !== undefined &&
+              !nextInput.optional &&
+              clonedPlayer.actionsTakenThisRound === 1;
+            if (canSecondPly) {
+              resetTableauCardState(clonedPlayer);
+              const nextChoices = expand(nextInput, clonedPlayer);
+              const nextDecision: BotDecision = {
+                gameId: clone.id,
+                step: 0,
+                generation: clone.generation,
+                phase: clone.phase,
+                color: clonedPlayer.color,
+                prompt: titleText(nextInput.title),
+                choices: nextChoices.map((c) => ({
+                  label: c.label,
+                  response: c.response,
+                  ...(c.meta === undefined ? {} : {meta: c.meta}),
+                })),
+                observation: observe(clone, clonedPlayer),
+                spaces: describeSpaces(clone, clonedPlayer, nextChoices.map((c) => c.response)),
+              };
+              const nextScore = await model.score(nextDecision);
+              entry.v1 = compositeValue(nextScore.value);
+              const nextProbs = softmax(nextScore.logits, nextChoices.length);
+              const secondTopK = config.secondPlyTopK ?? 3;
+              const nextCandidates = Array.from({length: nextChoices.length}, (_, j) => j)
+                .filter((j) => nextProbs[j] >= config.minCandidateProb && nextChoices[j].response !== undefined)
+                .sort((a, b) => nextProbs[b] - nextProbs[a])
+                .slice(0, secondTopK);
+
+              let bestV2 = -Infinity;
+              let bestTerminalV2 = -Infinity;
+              const snap2 = clone.serialize();
+              const deckAfter1 = clone.projectDeck.drawPile.length;
+              const handAfter1 = clonedPlayer.cardsInHand.length;
+              for (const j of nextCandidates) {
+                const resp2 = nextChoices[j].response;
+                if (resp2 === undefined) {
+                  continue;
+                }
+                try {
+                  const clone2 = Game.deserialize(structuredClone(snap2));
+                  clone2.ephemeral = true;
+                  const p2 = clone2.players.find((p) => p.id === context.player.id);
+                  if (p2 === undefined || p2.getWaitingFor()?.type !== nextInput.type) {
+                    continue;
+                  }
+                  resetTableauCardState(p2);
+                  p2.process(resp2);
+                  const drew2 =
+                    clone2.projectDeck.drawPile.length !== deckAfter1 ||
+                    p2.cardsInHand.length > handAfter1;
+                  if (drew2) {
+                    continue;
+                  }
+                  if (clone2.phase === Phase.END) {
+                    const tv = terminalCompositeReward(clone2, p2);
+                    if (tv > bestTerminalV2) {
+                      bestTerminalV2 = tv;
+                    }
+                  } else if (clone2.phase === Phase.ACTION && clone2.deferredActions.length === 0) {
+                    const v2 = await evaluateState(model, clone2, p2);
+                    if (v2 > bestV2) {
+                      bestV2 = v2;
+                    }
+                  }
+                } catch {
+                  continue;
+                }
+              }
+
+              if (bestTerminalV2 > -Infinity) {
+                entry.terminalDelta = bestTerminalV2 - v0;
+              } else if (bestV2 > -Infinity) {
+                entry.v2 = bestV2;
+              }
+            } else {
+              // Only compare states in the same ACTION phase to avoid cross-phase value-head bias.
+              entry.v1 = await evaluateState(model, clone, clonedPlayer);
+            }
           }
         }
       }
     } catch {
+      // Keep prior-only entry when simulation throws.
+    }
+    entries.push(entry);
+  }
+
+  // Only apply 2-ply comparison when at least two candidates have valid 2-ply states (apples-to-apples),
+  // and zero-center non-terminal deterministic deltas so non-drawing actions never bias against card draw.
+  const v2Entries = entries.filter((e) => e.terminalDelta === undefined && e.v2 !== undefined);
+  const useV2 = v2Entries.length >= 2;
+  const nonTerminalVals: Array<number> = [];
+  for (const e of entries) {
+    if (e.terminalDelta !== undefined) {
       continue;
     }
-    const score = Math.log(Math.max(probs[idx], 1e-12)) + weight * delta;
-    evaluated.add(idx);
-    if (!evaluated.has(chosenIdx) || score > chosenScore) {
-      chosenIdx = idx;
+    const v = useV2 ? (e.v2 !== undefined ? 0.3 * (e.v1 ?? e.v2) + 0.7 * e.v2 : undefined) : e.v1;
+    if (v !== undefined) {
+      nonTerminalVals.push(v);
+    }
+  }
+  const meanNonTerminal = nonTerminalVals.length >= 2 ?
+    nonTerminalVals.reduce((acc, v) => acc + v, 0) / nonTerminalVals.length :
+    undefined;
+
+  const terminalWeight = Math.max(config.valueWeight * 4, 6.0);
+  let hasChosen = false;
+  for (const e of entries) {
+    let score = e.priorLog;
+    if (e.terminalDelta !== undefined) {
+      // Exact game-ending VP scores carry no value-head bootstrap error.
+      score += terminalWeight * e.terminalDelta;
+    } else if (meanNonTerminal !== undefined) {
+      const val = useV2 ?
+        (e.v2 !== undefined ? 0.3 * (e.v1 ?? e.v2) + 0.7 * e.v2 : undefined) :
+        e.v1;
+      if (val !== undefined) {
+        score += config.valueWeight * (val - meanNonTerminal);
+      }
+    }
+    if (!hasChosen || score > chosenScore) {
+      chosenIdx = e.idx;
       chosenScore = score;
+      hasChosen = true;
     }
   }
 

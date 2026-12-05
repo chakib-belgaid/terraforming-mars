@@ -2,12 +2,15 @@ import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
 import {Delegate} from '@/server/turmoil/Turmoil';
 import {Color} from '@/common/Color';
+import {CardResource} from '@/common/CardResource';
+import {CardType} from '@/common/cards/CardType';
 import {Tag} from '@/common/cards/Tag';
 import {TileType} from '@/common/TileType';
 import {Units} from '@/common/Units';
 import {SpaceBonus} from '@/common/boards/SpaceBonus';
 import {SpaceType} from '@/common/boards/SpaceType';
 import {InputResponse} from '@/common/inputs/InputResponse';
+import {asArray} from '@/common/utils/utils';
 
 /** A card in play, the resources on it, and whether its action has been used this generation. */
 export type TableauCard = {name: string, resources: number, tapped?: boolean};
@@ -28,6 +31,11 @@ export type PublicPlayer = {
   passed: boolean;
   colonies: number;
   fleetSize: number;
+  cardDiscount?: number;
+  engineCards?: number;
+  animalTargets?: number;
+  microbeTargets?: number;
+  floaterTargets?: number;
 };
 
 /** One occupied board space. */
@@ -67,10 +75,15 @@ export type TurmoilObservation = {
 export type Observation = {
   generation: number;
   phase: string;
+  boardName?: string;
   temperature: number;
   oxygen: number;
   oceans: number;
   venus: number;
+  maxTemperature?: number;
+  maxOxygen?: number;
+  maxOceans?: number;
+  maxVenus?: number;
   deckSize: number;
   actionsTaken?: number;
   firstPlayer?: Color;
@@ -208,6 +221,31 @@ function publicPlayer(player: IPlayer): PublicPlayer {
       tags[tag] = count;
     }
   }
+  const tableauCards = player.tableau.asArray();
+  let cardDiscount = 0;
+  let engineCards = 0;
+  let animalTargets = 0;
+  let microbeTargets = 0;
+  let floaterTargets = 0;
+  for (const card of tableauCards) {
+    if (card.cardDiscount !== undefined) {
+      for (const d of asArray(card.cardDiscount)) {
+        if (d.tag === undefined) {
+          cardDiscount += d.amount;
+        }
+      }
+    }
+    if (card.type === CardType.ACTIVE) {
+      engineCards++;
+    }
+    if (card.resourceType === CardResource.ANIMAL) {
+      animalTargets++;
+    } else if (card.resourceType === CardResource.MICROBE) {
+      microbeTargets++;
+    } else if (card.resourceType === CardResource.FLOATER) {
+      floaterTargets++;
+    }
+  }
   return {
     color: player.color,
     terraformRating: player.terraformRating,
@@ -217,7 +255,7 @@ function publicPlayer(player: IPlayer): PublicPlayer {
     steelValue: player.getSteelValue(),
     titaniumValue: player.getTitaniumValue(),
     tags,
-    tableau: player.tableau.asArray().map((card) => ({
+    tableau: tableauCards.map((card) => ({
       name: card.name,
       resources: card.resourceCount,
       tapped: player.actionsThisGeneration.has(card.name),
@@ -226,6 +264,11 @@ function publicPlayer(player: IPlayer): PublicPlayer {
     passed: player.game.getPassedPlayers().includes(player.color),
     colonies: player.getColoniesCount(),
     fleetSize: player.colonies.getFleetSize(),
+    cardDiscount,
+    engineCards,
+    animalTargets,
+    microbeTargets,
+    floaterTargets,
   };
 }
 
@@ -238,10 +281,15 @@ export function observe(game: IGame, player: IPlayer): Observation {
   return {
     generation: game.generation,
     phase: game.phase,
+    boardName: game.gameOptions.boardName,
     temperature: game.getTemperature(),
     oxygen: game.getOxygenLevel(),
     oceans: game.board.getOceanSpaces().length,
     venus: game.getVenusScaleLevel(),
+    maxTemperature: game.max.temperature,
+    maxOxygen: game.max.oxygen,
+    maxOceans: game.max.oceans,
+    maxVenus: game.max.venus,
     deckSize: game.projectDeck.drawPile.length,
     actionsTaken: player.actionsTakenThisRound,
     firstPlayer: game.first.color,

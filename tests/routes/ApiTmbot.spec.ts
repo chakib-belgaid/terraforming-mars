@@ -19,7 +19,7 @@ describe('ApiTmbot', () => {
     scaffolding.url = '/api/tmbot';
     await scaffolding.get(new ApiTmbot(new BotDriver(new ServiceModel('http://model'))), res);
     expect(res.statusCode).eq(statusCode.ok);
-    expect(JSON.parse(res.content)).deep.eq({enabled: true});
+    expect(JSON.parse(res.content)).deep.eq({enabled: true, model: 'service http://model'});
   });
 
   it('says the bot is off without a model', async () => {
