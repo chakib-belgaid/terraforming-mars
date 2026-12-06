@@ -32,15 +32,18 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
   - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N`),
     trained across all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`,
     `Prelude`, `Prelude 2`, `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
-- **100% local, zero recording:** Games stay in your local Docker volume; the container does not
-  record human moves, send telemetry, or call external services.
-- **Verified self-play baseline (human strength unmeasured):** On `1,532` finished untouched
-  12-board ONNX-vs-ONNX games (`seeds 13,000,000+`), `v3-ppo-pilot-i6` outperformed `v2-ppo-full`
-  by `+7.26% ± 1.13%` unweighted 8-cell mean win rate above `1/N` seat parity (`+11.48% ± 1.62%`
-  no-draft, `+3.03% ± 1.58%` draft), running at `2.77 ms/decision` mean in standalone Node.js
-  `onnxruntime-web` WASM on Apple Silicon M5 (containerized Intel/Windows latency not yet measured).
-  Fan expansions (`Moon`, `Pathfinders`, `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`)
-  were excluded from training — bots play them legally, but out-of-distribution.
+- **100% local server, zero recording:** Games stay in your local Docker volume; the server and
+  bot make zero outbound calls and do not record human moves or telemetry. *(The inherited web
+  client loads the `Ubuntu` font from Google Fonts in `index.html`.)*
+- **Verified self-play baseline (human strength unmeasured):** On `1,532` finished of `1,536`
+  scheduled (`4` abandoned) untouched 12-board ONNX-vs-ONNX games (`seeds 13,000,000+`),
+  `v3-ppo-pilot-i6` outperformed `v2-ppo-full` by `+7.26 ± 1.13 pp` (SE) unweighted 8-cell mean win
+  rate above `1/N` seat parity (95% CI `[+5.05, +9.47]` pp; no-draft `+11.48 ± 1.62 pp`; draft
+  `+3.03 ± 1.58 pp`, 95% CI `[-0.05, +6.12]` pp — statistically inconclusive vs `v2-ppo-full`).
+  Standalone Node.js `onnxruntime-web` WASM averaged `2.77 ms/decision` on Apple Silicon M5
+  (containerized Intel/Windows latency is not yet measured). Fan expansions (`Moon`, `Pathfinders`,
+  `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`) were excluded from training — bots play
+  them legally, but out-of-distribution.
 
 ### Play against areobot with Docker
 
@@ -50,12 +53,13 @@ docker run -d --name areobot -p 127.0.0.1:8080:8080 \
   chakibmed/areobot:v3-pilot-i6
 ```
 
-*(If port `8080` is already in use, map another local port such as `-p 127.0.0.1:8081:8080`.)*
+*(If port `8080` is already in use, map another local port such as `-p 127.0.0.1:8081:8080` and
+open that matching port in your browser.)*
 
-Open `http://localhost:8080/new-game`, pick **Easy / Medium / Hard**, click **+ Add bot** once for
-each bot seat (`areobot 1`, `areobot 2`, ...; **Remove bot** removes the last one), and start the
-game. Each bot plays strictly from its own hand and public board state (verified by hidden-information
-invariance tests). To hand an already-running seat to the bot, open
+Open `http://localhost:8080/new-game` (or your mapped port), pick **Easy / Medium / Hard**, click
+**+ Add bot** once for each bot seat (`areobot 1`, `areobot 2`, ...; **Remove bot** removes the
+last one), and start the game. Each bot plays strictly from its own hand and public board state
+(verified by hidden-information invariance tests). To hand an already-running seat to the bot, open
 `http://localhost:8080/api/tmbot?id=PLAYER_ID` (`&release=true` to take it back) — note that this
 endpoint is intended for local/solo convenience, not competitive multiplayer games.
 
@@ -94,14 +98,10 @@ The board game is great and this repository highly recommends [purchasing it](ht
 [Join us over on Discord!](https://discord.gg/afeyggbN6Y).
 
 ## ⬤ I want to play!
-There's a instance available at https://terraforming-mars.herokuapp.com/. It's generally reliable, but read more below.
+To play against **areobot**, run the local Docker container above (or host your own server).
 
 There's also this excellent
 [YouTube playlist](https://youtube.com/playlist?list=PLCGE78n9vCqhhmRe9YCrRh2GLNMPB_3j1) focused on tutorials custom for this app.
-
-NOTE: This site is restarted daily. A multiplayer game will remain available for 15 days, after which it will be flushed from the database.
-Unfinished solo games are flushed after one day. We continue to make stability and scalability improvements in step with growth and popularity,
-but to make sure your game remains, we highly recommended to host your own web server.
 
 ## ⬤ I want to learn how to play
 There are far too many good tutorials online. [Here are the rulebooks, though.](https://github.com/terraforming-mars/terraforming-mars/wiki/Rulebooks)

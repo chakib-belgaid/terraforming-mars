@@ -419,11 +419,12 @@ Or serve the model from Python:
    PORT=8090 TMBOT_URL=http://127.0.0.1:8765 npx tsx src/server/server.ts
    ```
 
-3. Create a game at http://localhost:8090/new-game, with **Add bot** once for each bot (it seats
-   "tmbot 1", "tmbot 2", ...; **Remove bot** takes the last one away) or by naming seats `tmbot`
-   (any name starting with "tmbot" works). Each bot seat plays itself and sees only what its seat
-   may see: its own hand and the public board. The buttons show only when the server plays bots,
-   which it says at `api/tmbot` (`{"enabled": true}`).
+3. Create a game at http://localhost:8090/new-game, with **+ Add bot** once for each bot (it seats
+   "areobot 1", "areobot 2", ... with optional `(easy)` / `(medium)` tier labels; **Remove bot**
+   takes the last one away) or by naming seats `areobot` (any name starting with "areobot" works).
+   Each bot seat plays itself and sees only what its seat may see: its own hand and the public
+   board. The buttons show only when the server plays bots, which it says at `api/tmbot`
+   (`{"enabled": true, "difficulties": [...]}`).
 
 To hand a seat of a game that already exists to the bot, use that seat's player link:
 
@@ -458,13 +459,14 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
-`ml/Dockerfile` instead builds one image with the game server and `models/mix-1` (its
-`model.onnx` and `cards.json`). `mix-1` and `all-3` are the only models tracked in git. The game
-server runs the model itself, so the image has no Python:
+`ml/Dockerfile` instead builds one image with the game server and the released `areobot` models
+(`v3-ppo-pilot-i6` for Hard and `v2-ppo-val` for Medium; Easy uses the built-in heuristic). The game
+server runs the ONNX models itself, so the image has no Python:
 
 ```bash
-docker build -f ml/Dockerfile -t tmbot .
-docker run -d -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db tmbot
+./ml/scripts/fetch_models.sh
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t areobot .
+docker run -d -p 127.0.0.1:8080:8080 -v areobot-db:/usr/src/app/db areobot
 ```
 
 `TMBOT_MODEL` names the model directory inside the container, e.g. a mounted

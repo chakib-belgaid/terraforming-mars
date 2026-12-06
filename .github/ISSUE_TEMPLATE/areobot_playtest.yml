@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: "Version & model (top-right debug tag)"
-      description: "Copy the version + model string from the top-right corner of the page (e.g. `version abc1234 · model v3-ppo-pilot-i6@f954b93`)."
-      placeholder: "version ... · model v3-ppo-pilot-i6@f954b93"
+      description: "Copy the version + model string from the top-right corner of the page (e.g. `version abc1234 · model v3-ppo-pilot-i6@<hash>`)."
+      placeholder: "version ... · model ..."
     validations:
       required: true
 

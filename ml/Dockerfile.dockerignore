@@ -1,5 +1,6 @@
 # Only what ml/Dockerfile copies: never the local game database, runs or data.
 *
+!LICENSE
 !package.json
 !package-lock.json
 !index.html

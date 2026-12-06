@@ -20,7 +20,7 @@ COPY ["package.json", "package-lock.json", "./"]
 RUN npm ci
 COPY . .
 ARG SOURCE_VERSION
-RUN npm run build
+RUN npm run build && rm -f assets/Prototype-ru.ttf assets/Prototype-pl.ttf
 
 # Production dependencies are installed for the target platform.
 FROM node:${NODE_VERSION} AS installprod
@@ -37,17 +37,15 @@ FROM node:${NODE_VERSION}
 ARG SOURCE_VERSION=unknown
 LABEL org.opencontainers.image.title="areobot" \
       org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) for open-source Terraforming Mars" \
-      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars" \
+      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot" \
       org.opencontainers.image.revision="${SOURCE_VERSION}" \
-      org.opencontainers.image.licenses="GPL-3.0-only"
+      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot/LICENSE"
 
 WORKDIR /usr/src/app
-COPY ["package.json", "package-lock.json", "./"]
+COPY ["LICENSE", "package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/build ./build
 COPY --from=builder /usr/src/app/assets ./assets
-# Omit personal-use-only RU/PL font files from distributed container images (clients fall back to sans-serif).
-RUN rm -f assets/Prototype-ru.ttf assets/Prototype-pl.ttf
 ARG MODEL
 ARG MEDIUM_MODEL
 COPY ["ml/models/${MODEL}/model.onnx", "ml/models/${MODEL}/cards.json", "ml/model/"]
@@ -55,8 +53,12 @@ COPY ["ml/models/${MEDIUM_MODEL}/model.onnx", "ml/models/${MEDIUM_MODEL}/cards.j
 COPY ["ml/MODEL_CHECKSUMS.sha256", "ml/LICENSE-MODELS", "ml/"]
 # The models' names, for the interface's debug tag: their source directories are not in the image.
 RUN echo "${MODEL}" > ml/model/name && echo "${MEDIUM_MODEL}" > ml/model-medium/name
-# Fails the build if ONNX Runtime cannot load both bundled models with the files kept above.
-RUN node -e "const ort = require('onnxruntime-web'), fs = require('fs');\
+# Fails the build on SHA-256 mismatch (for checksummed models) or if ONNX Runtime cannot load both bundled models.
+RUN node -e "const ort = require('onnxruntime-web'), fs = require('fs'), crypto = require('crypto');\
+  const expected = Object.fromEntries(fs.readFileSync('ml/MODEL_CHECKSUMS.sha256', 'utf8').trim().split(String.fromCharCode(10)).map((l) => { const parts = l.trim().split(' ').filter(Boolean); return [parts[1], parts[0]]; }));\
+  for (const [key, file] of [['ml/models/${MODEL}/model.onnx', 'ml/model/model.onnx'], ['ml/models/${MODEL}/cards.json', 'ml/model/cards.json'], ['ml/models/${MEDIUM_MODEL}/model.onnx', 'ml/model-medium/model.onnx'], ['ml/models/${MEDIUM_MODEL}/cards.json', 'ml/model-medium/cards.json']]) {\
+    if (expected[key]) { const got = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); if (got !== expected[key]) { throw new Error('SHA-256 mismatch for ' + key + ': ' + got + ' != ' + expected[key]); } console.log(file, 'sha256 OK'); }\
+  }\
   Promise.all(['ml/model/model.onnx', 'ml/model-medium/model.onnx'].map((p) =>\
     ort.InferenceSession.create(fs.readFileSync(p)).then((s) => console.log(p, 'loads:', s.inputNames.length, 'inputs'))))"
 
