@@ -26,9 +26,18 @@ on:
         required: false
         default: false
         type: boolean
+      deploy:
+        description: 'Trigger Render deploy after pushing images (requires push=true)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
+
+concurrency:
+  group: areobot-docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DOCKER_REPO: chakibmed/areobot
@@ -52,14 +61,20 @@ jobs:
           INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_PUSH: ${{ inputs.push }}
+          INPUT_DEPLOY: ${{ inputs.deploy }}
         run: |
           set -euo pipefail
 
           should_push="false"
+          should_deploy="false"
           if [[ "${EVENT_NAME}" == "push" ]]; then
             should_push="true"
+            should_deploy="true"
           elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_PUSH}" == "true" ]]; then
             should_push="true"
+            if [[ "${INPUT_DEPLOY}" != "false" ]]; then
+              should_deploy="true"
+            fi
           fi
 
           if [[ "${should_push}" == "true" ]]; then
@@ -87,6 +102,7 @@ jobs:
 
           {
             echo "should_push=${should_push}"
+            echo "should_deploy=${should_deploy}"
             echo "platforms=${platforms}"
             echo "release_tag=${release_tag}"
             echo "play_tags=${play_tags}"
@@ -125,6 +141,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push play image (zero recording)
+        id: build_play
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -151,3 +168,42 @@ jobs:
             SOURCE_VERSION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Trigger Render deploy
+        if: steps.meta.outputs.should_deploy == 'true'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          DOCKER_IMAGE_REPO: docker.io/${{ env.DOCKER_REPO }}
+          PLAY_DIGEST: ${{ steps.build_play.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          hook_url="$(printf '%s' "${RENDER_DEPLOY_HOOK_URL}" | tr -d '[:space:]')"
+          if [[ -z "${hook_url}" ]]; then
+            echo "::warning::RENDER_DEPLOY_HOOK_URL secret is not configured; skipping automatic Render deploy."
+            exit 0
+          fi
+          echo "::add-mask::${hook_url}"
+
+          if [[ ! "${PLAY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected pushed play image digest (sha256:...), got '${PLAY_DIGEST}'."
+            exit 1
+          fi
+
+          img_ref="${DOCKER_IMAGE_REPO}@${PLAY_DIGEST}"
+          encoded_img="$(jq -rn --arg v "${img_ref}" '$v | @uri')"
+          sep="&"
+          if [[ "${hook_url}" != *"?"* ]]; then
+            sep="?"
+          fi
+
+          resp_file="$(mktemp)"
+          trap 'rm -f "${resp_file}"' EXIT
+          http_code="$(curl -sS -o "${resp_file}" -w '%{http_code}' -X POST "${hook_url}${sep}imgURL=${encoded_img}")"
+          if [[ ! "${http_code}" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::Render deploy hook returned HTTP ${http_code} for ${img_ref}."
+            exit 1
+          fi
+
+          deploy_id="$(jq -r '.deploy.id // empty' "${resp_file}" 2>/dev/null || true)"
+          echo "Triggered Render deploy for ${img_ref} (HTTP ${http_code}${deploy_id:+, deploy ${deploy_id}})."
