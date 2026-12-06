@@ -321,7 +321,7 @@ export function observe(game: IGame, player: IPlayer): Observation {
     colonies: game.colonies.map((colony) => ({
       name: colony.name,
       track: colony.trackPosition,
-      traded: colony.visitor !== undefined,
+      traded: colony.visitors.length > 0,
       owners: colony.colonies.flatMap((id) => {
         const c = colorById.get(id);
         return c === undefined ? [] : [c];

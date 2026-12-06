@@ -32,7 +32,7 @@ describe('ApiTmbotConsent', () => {
     route = new ApiTmbotConsent(new BotDriver(firstChoice), consent);
     human = new Player('human', 'red', false, 0, 'p-red-consent');
     const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-consent');
-    await scaffolding.ctx.gameLoader.add(Game.newInstance('g-consent', [human, bot], human, 's-consent', {}, new SeededRandom(0.5)));
+    await scaffolding.ctx.gameLoader.add(Game.newInstance('g-consent', [human, bot], human.id, 's-consent', {}, new SeededRandom(0.5)));
     scaffolding.url = `/api/tmbot/consent?id=${human.id}`;
   });
 

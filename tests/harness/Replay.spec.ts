@@ -76,7 +76,7 @@ describe('Replay', () => {
   it('replays the initial selection part by part', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-replay');
     const other = new Player('other', 'blue', false, 0, 'p-blue-replay');
-    Game.newInstance('g-replay', [human, other], human, 's-replay', {}, new SeededRandom(0.5));
+    Game.newInstance('g-replay', [human, other], human.id, 's-replay', {}, new SeededRandom(0.5));
     const input = cast(human.getWaitingFor(), SelectInitialCards);
     const corporation = human.dealtCorporationCards[1].name;
     const projects = human.dealtProjectCards.slice(0, 2).map((card) => card.name);

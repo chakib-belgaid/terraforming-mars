@@ -29,7 +29,7 @@ import {Consent} from '@/server/bots/Consent';
 function newGame(options: Partial<GameOptions> = {}): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
   const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-bot-test');
-  const game = Game.newInstance('g-bot-test', [human, bot], human, 's-bot-test', options, new SeededRandom(0.25));
+  const game = Game.newInstance('g-bot-test', [human, bot], human.id, 's-bot-test', options, new SeededRandom(0.25));
   return [game, human, bot];
 }
 
@@ -57,7 +57,7 @@ describe('BotDriver', () => {
   it('plays a seat assigned to it, and remembers the assignment', async () => {
     const human = new Player('alice', 'red', false, 0, 'p-red-assign');
     const other = new Player('bob', 'green', false, 0, 'p-green-assign');
-    const game = Game.newInstance('g-assign', [human, other], human, 's-assign', {}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-assign', [human, other], human.id, 's-assign', {}, new SeededRandom(0.5));
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
     const driver = new BotDriver(new ServiceModel('http://model', unreachable), 0, file);
 
@@ -102,7 +102,7 @@ describe('BotDriver', () => {
     const human = new Player('human', 'red', false, 0, 'p-red-two-bots');
     const first = new Player('tmbot 1', 'blue', false, 0, 'p-blue-two-bots');
     const second = new Player('tmbot 2', 'green', false, 0, 'p-green-two-bots');
-    const game = Game.newInstance('g-two-bots', [human, first, second], human, 's-two-bots', {}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-two-bots', [human, first, second], human.id, 's-two-bots', {}, new SeededRandom(0.5));
     const offered = new Map<Color, Array<string>>();
     const model: IModel = {
       description: 'a model that checks what each seat is shown',
@@ -142,7 +142,7 @@ describe('BotDriver', () => {
   it('drafts once and leaves the optional repick alone while others draft', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-draft');
     const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-draft');
-    const game = Game.newInstance('g-draft', [human, bot], human, 's-draft', {initialDraftVariant: true}, new SeededRandom(0.75));
+    const game = Game.newInstance('g-draft', [human, bot], human.id, 's-draft', {initialDraftVariant: true}, new SeededRandom(0.75));
     const asked: Array<unknown> = [];
 
     await new BotDriver(new ServiceModel('http://model', fakeService(0, asked)), 0).play(game);
@@ -710,7 +710,7 @@ describe('BotDriver', () => {
     const easyBot = new Player('tmbot 1 (easy)', 'blue', false, 0, 'p-blue-tiers');
     const mediumBot = new Player('tmbot 2 (medium)', 'green', false, 0, 'p-green-tiers');
     const hardBot = new Player('tmbot 3', 'yellow', false, 0, 'p-yellow-tiers');
-    const game = Game.newInstance('g-tiers', [human, easyBot, mediumBot, hardBot], human, 's-tiers', {}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-tiers', [human, easyBot, mediumBot, hardBot], human.id, 's-tiers', {}, new SeededRandom(0.5));
     const hardAsked: Array<Color> = [];
     const mediumAsked: Array<Color> = [];
     const hardModel: IModel = {
@@ -746,7 +746,7 @@ describe('BotDriver', () => {
   it('falls back to the primary model when a medium seat runs without a medium tier model', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-med-fallback');
     const mediumBot = new Player('tmbot 1 (medium)', 'blue', false, 0, 'p-blue-med-fallback');
-    const game = Game.newInstance('g-med-fallback', [human, mediumBot], human, 's-med-fallback', {}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-med-fallback', [human, mediumBot], human.id, 's-med-fallback', {}, new SeededRandom(0.5));
     const asked: Array<Color> = [];
     const primary: IModel = {
       description: 'primary model',
@@ -771,13 +771,13 @@ describe('BotDriver', () => {
     const driver = new BotDriver(model, 0);
 
     const soloHuman = new Player('alice', 'red', false, 0, 'p-red-solo-adv');
-    const soloGame = Game.newInstance('g-solo-adv', [soloHuman], soloHuman, 's-solo-adv', {trainAi: true}, new SeededRandom(0.5));
+    const soloGame = Game.newInstance('g-solo-adv', [soloHuman], soloHuman.id, 's-solo-adv', {trainAi: true}, new SeededRandom(0.5));
     expect(driver.advises(soloGame)).is.true;
 
     const alice = new Player('alice', 'red', false, 0, 'p-red-multi-adv');
     const bob = new Player('bob', 'green', false, 0, 'p-green-multi-adv');
     const bot = new Player('tmbot 1', 'blue', false, 0, 'p-blue-multi-adv');
-    const multiGame = Game.newInstance('g-multi-adv', [alice, bob, bot], alice, 's-multi-adv', {trainAi: true}, new SeededRandom(0.5));
+    const multiGame = Game.newInstance('g-multi-adv', [alice, bob, bot], alice.id, 's-multi-adv', {trainAi: true}, new SeededRandom(0.5));
     expect(driver.advises(multiGame)).is.false;
     expect(await driver.suggest(alice)).is.undefined;
   });

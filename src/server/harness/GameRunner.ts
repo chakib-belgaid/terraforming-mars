@@ -119,7 +119,7 @@ export function createGame(config: HarnessGameConfig, seats: number): IGame {
   return Game.newInstance(
     `g-harness-${config.seed}`,
     players,
-    players[0],
+    players[0].id,
     `s-harness-${config.seed}`,
     config.gameOptions ?? {},
     seededRandom(config.seed));

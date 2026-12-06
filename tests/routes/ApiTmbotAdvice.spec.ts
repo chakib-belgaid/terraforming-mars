@@ -27,7 +27,7 @@ describe('ApiTmbotAdvice', () => {
   async function seat(trainAi: boolean): Promise<Player> {
     const human = new Player('human', 'red', false, 0, 'p-red-advice');
     const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-advice');
-    const game = Game.newInstance('g-advice', [human, bot], human, 's-advice', {trainAi}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-advice', [human, bot], human.id, 's-advice', {trainAi}, new SeededRandom(0.5));
     await scaffolding.ctx.gameLoader.add(game);
     scaffolding.url = `/api/tmbot/advice?id=${human.id}`;
     return human;
@@ -55,7 +55,7 @@ describe('ApiTmbotAdvice', () => {
     const alice = new Player('alice', 'red', false, 0, 'p-red-multi');
     const bob = new Player('bob', 'green', false, 0, 'p-green-multi');
     const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-multi');
-    const game = Game.newInstance('g-advice-multi', [alice, bob, bot], alice, 's-advice-multi', {trainAi: true}, new SeededRandom(0.5));
+    const game = Game.newInstance('g-advice-multi', [alice, bob, bot], alice.id, 's-advice-multi', {trainAi: true}, new SeededRandom(0.5));
     await scaffolding.ctx.gameLoader.add(game);
     scaffolding.url = `/api/tmbot/advice?id=${alice.id}`;
 

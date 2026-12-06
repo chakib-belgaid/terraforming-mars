@@ -41,7 +41,7 @@ class Counting implements IModel {
 function newGame(id: string) {
   const human = new Player('human', 'red', false, 0, `p-red-${id}`);
   const bot = new Player('tmbot', 'blue', false, 0, `p-blue-${id}`);
-  const game = Game.newInstance(`g-${id}`, [human, bot], human, `s-${id}`, {}, new SeededRandom(0.25));
+  const game = Game.newInstance(`g-${id}`, [human, bot], human.id, `s-${id}`, {}, new SeededRandom(0.25));
   return {game, human, bot};
 }
 
