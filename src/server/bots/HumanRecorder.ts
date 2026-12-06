@@ -55,6 +55,8 @@ export class HumanRecorder {
   private readonly tallies = new Map<GameId, Tally>();
   /** Games whose result has been written. */
   private readonly ended = new Set<GameId>();
+  /** Games where a player undid an action; excluded from training records. */
+  private readonly undone = new Set<GameId>();
 
   /**
    * @param file the file JSON lines are appended to, or undefined when recording is disabled
@@ -67,9 +69,13 @@ export class HumanRecorder {
     return this.file !== undefined && this.file.trim() !== '';
   }
 
-  /** True when `player`'s decisions are recorded: recording is enabled, they share, and their browser gave its contributor id. */
+  private isUndone(game: IGame): boolean {
+    return game.undoCount > 0 || this.undone.has(game.id);
+  }
+
+  /** True when `player`'s decisions are recorded: recording is enabled, the game has not used undo, they share, and their browser gave its contributor id. */
   public records(player: IPlayer): boolean {
-    return this.enabled && this.consent.shares(player) && this.consent.contributor(player) !== undefined;
+    return this.enabled && !this.isUndone(player.game) && this.consent.shares(player) && this.consent.contributor(player) !== undefined;
   }
 
   /**
@@ -131,7 +137,7 @@ export class HumanRecorder {
 
   /** Writes `recording`, and the game's result if the answer ended the game. */
   public commit(recording: Recording | undefined): void {
-    if (recording === undefined) {
+    if (recording === undefined || this.isUndone(recording.game)) {
       return;
     }
     try {
@@ -148,9 +154,23 @@ export class HumanRecorder {
     this.maybeRecordResult(recording.game);
   }
 
-  /** Writes `game`'s result if it has ended, someone in it shares, and its result is not written yet. */
+  /** Marks `game` as undone so prior and future moves in it are excluded from training datasets. */
+  public recordUndo(game: IGame): void {
+    if (!this.enabled || this.undone.has(game.id)) {
+      return;
+    }
+    this.undone.add(game.id);
+    this.tallies.delete(game.id);
+    try {
+      this.write([JSON.stringify({type: 'undo', gameId: game.id})]);
+    } catch (err) {
+      console.warn(`areobot: cannot record undo in ${game.id}: ${errorText(err)}`);
+    }
+  }
+
+  /** Writes `game`'s result if it has ended, was not undone, someone in it shares, and its result is not written yet. */
   public maybeRecordResult(game: IGame): void {
-    if (game.phase !== Phase.END || this.ended.has(game.id) || !game.players.some((player) => this.records(player))) {
+    if (game.phase !== Phase.END || this.ended.has(game.id) || this.isUndone(game) || !game.players.some((player) => this.records(player))) {
       return;
     }
     this.ended.add(game.id);

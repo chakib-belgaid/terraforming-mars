@@ -123,4 +123,32 @@ describe('HumanRecorder', () => {
     player.setWaitingFor(new SelectSpace('Place', spaces));
     expect(await disabled.capture(player, {type: 'space', spaceId: spaces[0].id})).is.undefined;
   });
+
+  it('invalidates a game on undo and skips future decisions and result', async () => {
+    const spaces = game.board.getAvailableSpacesOnLand(player).slice(0, 3);
+    await answer(new SelectSpace('Place', spaces), {type: 'space', spaceId: spaces[0].id});
+
+    recorder.recordUndo(game);
+    expect(recorder.records(player)).is.false;
+    await answer(new SelectSpace('Place', spaces), {type: 'space', spaceId: spaces[1].id});
+    game.phase = Phase.END;
+    recorder.maybeRecordResult(game);
+    await recorder.close();
+
+    const lines = readLines(file);
+    expect(lines.map((line) => line.type)).deep.eq(['decision', 'undo']);
+  });
+
+  it('does not record games restored with undoCount > 0', async () => {
+    game.undoCount = 1;
+    expect(recorder.records(player)).is.false;
+
+    const spaces = game.board.getAvailableSpacesOnLand(player).slice(0, 3);
+    player.setWaitingFor(new SelectSpace('Place', spaces));
+    expect(await recorder.capture(player, {type: 'space', spaceId: spaces[0].id})).is.undefined;
+    game.phase = Phase.END;
+    recorder.maybeRecordResult(game);
+    await recorder.close();
+    expect(fs.existsSync(file)).is.false;
+  });
 });

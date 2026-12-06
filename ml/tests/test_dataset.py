@@ -77,3 +77,48 @@ def test_model_accepts_dataset_batches(logs, cards, tmp_path):
     logits, value = model(to_mx(batch))
     assert logits.shape == batch["choice_mask"].shape
     assert value.shape == (16, 3)
+
+
+def test_samples_excludes_undone_games(tmp_path):
+    import json
+
+    log_path = tmp_path / "human.jsonl"
+    decision = lambda gid: {
+        "type": "decision",
+        "decision": {
+            "gameId": gid,
+            "step": 0,
+            "generation": 1,
+            "phase": "action",
+            "color": "red",
+            "prompt": "Pick",
+            "choices": [{"label": "Pass"}],
+            "observation": {"hand": []},
+        },
+        "choice": 0,
+    }
+    result = lambda gid: {
+        "type": "result",
+        "result": {
+            "gameId": gid,
+            "finished": True,
+            "generation": 1,
+            "players": [
+                {"color": "red", "victoryPoints": 30},
+                {"color": "blue", "victoryPoints": 20},
+            ],
+            "winners": ["red"],
+        },
+    }
+    rows = [
+        decision("g-undone"),
+        {"type": "undo", "gameId": "g-undone"},
+        decision("g-undone"),
+        result("g-undone"),
+        decision("g-clean"),
+        result("g-clean"),
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    yielded = list(samples([log_path]))
+    assert [d["gameId"] for d, _, _ in yielded] == ["g-clean"]

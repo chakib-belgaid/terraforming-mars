@@ -80,6 +80,7 @@ export class PlayerInput extends Handler {
       } else {
         // pull most recent player instance
         player = game.getPlayerById(player.id);
+        this.recorder.recordUndo(game);
       }
     } catch (err) {
       console.error(err);

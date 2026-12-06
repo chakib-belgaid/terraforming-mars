@@ -5,7 +5,7 @@ export type ExportCounts = {
   decisions: number;
   skips: number;
   results: number;
-  /** Lines left out: no contributor, a withdrawn one, or a result of a game with no rows kept. */
+  /** Lines left out: no contributor, a withdrawn one, an undone game, or a result of a game with no rows kept. */
   dropped: number;
 };
 
@@ -36,11 +36,21 @@ export function anonymize(
   const counts: ExportCounts = {decisions: 0, skips: 0, results: 0, dropped: 0};
   const out: Array<string> = [];
 
+  const undone = new Set<string>();
+  for (const line of parsed) {
+    if (line.type === 'undo') {
+      const gameId = gameIdOf(line);
+      if (gameId !== undefined) {
+        undone.add(gameId);
+      }
+    }
+  }
+
   const kept = (line: Line): boolean => (line.type === 'decision' || line.type === 'skip') &&
     isContributorId(line.contributor) && !isWithdrawn(line.contributor);
   for (const line of parsed) {
     const gameId = gameIdOf(line);
-    if (kept(line) && gameId !== undefined && !games.has(gameId)) {
+    if (kept(line) && gameId !== undefined && !undone.has(gameId) && !games.has(gameId)) {
       games.set(gameId, randomId('g'));
     }
   }

@@ -23,6 +23,7 @@
       {{ $t('Your contributor id on') }} {{ host }}: <code>{{ contributor }}</code>.
       <span v-i18n>Save it: you need it to have your data removed if this browser forgets it.</span>
     </div>
+    <div v-if="saveError" class="share-notice-error" role="alert" v-i18n>Could not save your sharing choice. Please try again.</div>
   </div>
 </template>
 
@@ -53,9 +54,11 @@ const model = ref<ConsentModel | undefined>(undefined);
 const contributor = ref<string | undefined>(undefined);
 /** The player's own decision, remembered by this browser for every game on this server. */
 const choice = ref<'on' | 'off' | undefined>(undefined);
+/** True when the latest consent update failed to reach the server and can be retried. */
+const saveError = ref(false);
 const host = window.location.host;
 
-async function send(request: ConsentRequest): Promise<void> {
+async function send(request: ConsentRequest): Promise<boolean> {
   try {
     const response = await fetch(`${paths.API_TMBOT_CONSENT}?id=${props.playerId}`, {
       method: 'POST',
@@ -64,33 +67,38 @@ async function send(request: ConsentRequest): Promise<void> {
     });
     if (response.ok) {
       model.value = await response.json();
+      saveError.value = false;
+      return true;
     }
+    saveError.value = true;
+    return false;
   } catch (e) {
     console.warn('Unable to save the sharing choice', e);
+    saveError.value = true;
+    return false;
   }
 }
 
-function ensureContributor(): string {
-  const id = contributor.value ?? newContributorId();
-  contributor.value = id;
-  safeLocalStorage.setItem(CONTRIBUTOR_KEY, id);
-  return id;
-}
-
 async function share(): Promise<void> {
-  choice.value = 'on';
-  safeLocalStorage.setItem(CHOICE_KEY, 'on');
-  await send({contributor: ensureContributor(), share: true});
+  const id = contributor.value ?? newContributorId();
+  if (await send({contributor: id, share: true})) {
+    contributor.value = id;
+    choice.value = 'on';
+    safeLocalStorage.setItem(CONTRIBUTOR_KEY, id);
+    safeLocalStorage.setItem(CHOICE_KEY, 'on');
+  }
 }
 
 async function decline(): Promise<void> {
   const withdrawn = contributor.value;
-  choice.value = 'off';
-  contributor.value = undefined;
-  safeLocalStorage.setItem(CHOICE_KEY, 'off');
-  // A withdrawn id is never used again: sharing later starts a new one.
-  safeLocalStorage.removeItem(CONTRIBUTOR_KEY);
-  await send({contributor: withdrawn, share: false});
+  // Retain the contributor id until the server confirms withdrawal so a failed request can be retried.
+  if (await send({contributor: withdrawn, share: false})) {
+    choice.value = 'off';
+    contributor.value = undefined;
+    safeLocalStorage.setItem(CHOICE_KEY, 'off');
+    // A withdrawn id is never used again: sharing later starts a new one.
+    safeLocalStorage.removeItem(CONTRIBUTOR_KEY);
+  }
 }
 
 function copy(): void {
@@ -118,11 +126,23 @@ onMounted(async () => {
   }
   // This browser's choice carries over to every game on this server.
   if (choice.value === 'off') {
-    await send({share: false});
+    const pendingWithdrawal = contributor.value;
+    if (await send({contributor: pendingWithdrawal, share: false}) && pendingWithdrawal !== undefined) {
+      contributor.value = undefined;
+      safeLocalStorage.removeItem(CONTRIBUTOR_KEY);
+    }
   } else if (choice.value === 'on') {
-    await send({contributor: ensureContributor(), share: true});
+    const id = contributor.value ?? newContributorId();
+    if (await send({contributor: id, share: true})) {
+      contributor.value = id;
+      safeLocalStorage.setItem(CONTRIBUTOR_KEY, id);
+    }
   } else if (model.value.defaultShare) {
-    await send({contributor: ensureContributor()});
+    const id = contributor.value ?? newContributorId();
+    if (await send({contributor: id})) {
+      contributor.value = id;
+      safeLocalStorage.setItem(CONTRIBUTOR_KEY, id);
+    }
   }
 });
 </script>
@@ -148,5 +168,10 @@ onMounted(async () => {
 
 .share-notice-id {
   margin: 0 8px;
+}
+
+.share-notice-error {
+  color: #f08080;
+  margin-top: 6px;
 }
 </style>

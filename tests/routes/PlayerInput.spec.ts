@@ -202,6 +202,47 @@ describe('PlayerInput', () => {
     expect(advice).is.undefined;
   });
 
+  it('writes an undo marker and stops recording when a player undoes an action', async () => {
+    const player = TestPlayer.BLUE.newPlayer({beginner: true});
+    const restoredPlayer = TestPlayer.BLUE.newPlayer({beginner: true});
+    scaffolding.url = `/player/input?id=${player.id}`;
+    const game = Game.newInstance('gameid-undo', [player], player.id, 'spectatorid');
+    const restored = Game.newInstance('gameid-undo', [restoredPlayer], restoredPlayer.id, 'spectatorid');
+    await scaffolding.ctx.gameLoader.add(game);
+
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-undo-')), 'decisions.jsonl');
+    const consent = new Consent(false);
+    consent.update(player, 'c0123456789abcdef0123', true);
+    const recorder = new HumanRecorder(file, consent);
+
+    const powerPlant: OrOptionsResponse = {type: 'or', index: 1, response: {type: 'projectCard', card: CardName.POWER_PLANT_STANDARD_PROJECT, payment: Payment.of({megacredits: 11})}};
+    const postMove = scaffolding.post(new PlayerInput(0, recorder), res);
+    const emitMove = Promise.resolve().then(() => {
+      scaffolding.req.emitString(JSON.stringify({requestId: player.requestId, ...powerPlant}));
+      scaffolding.req.emitter.emit('end');
+    });
+    await Promise.all([emitMove, postMove]);
+
+    const options = cast(player.getWaitingFor(), OrOptions);
+    options.options.push(new UndoActionOption());
+    scaffolding.ctx.gameLoader.restoreGameAt = () => Promise.resolve(restored);
+    res = new MockResponse();
+    scaffolding.req = new MockRequest();
+    const undoResponse: OrOptionsResponse = {type: 'or', index: options.options.length - 1, response: {type: 'option'}};
+    const postUndo = scaffolding.post(new PlayerInput(0, recorder), res);
+    const emitUndo = Promise.resolve().then(() => {
+      scaffolding.req.emitString(JSON.stringify({requestId: player.requestId, ...undoResponse}));
+      scaffolding.req.emitter.emit('end');
+    });
+    await Promise.all([emitUndo, postUndo]);
+    await recorder.close();
+
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(lines.map((line) => line.type)).deep.eq(['decision', 'undo']);
+    expect(lines[1].gameId).eq('gameid-undo');
+    expect(recorder.records(restoredPlayer)).is.false;
+  });
+
   describe('response interval', () => {
     let clock: FakeClock;
     let player: TestPlayer;

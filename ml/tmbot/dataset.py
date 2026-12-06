@@ -99,16 +99,24 @@ def samples(
     """
     for path in paths:
         pending: dict[str, list[tuple[Mapping[str, Any], int, float | None, float]]] = defaultdict(list)
+        undone: set[str] = set()
         for record in read_log(path):
-            if record["type"] == "decision":
+            if record["type"] == "undo":
+                game_id = record.get("gameId")
+                if isinstance(game_id, str):
+                    undone.add(game_id)
+                    pending.pop(game_id, None)
+            elif record["type"] == "decision":
                 decision = record["decision"]
+                if decision["gameId"] in undone:
+                    continue
                 pending[decision["gameId"]].append((
                     decision, record["choice"], record.get("value"), float(record.get("logp", 0.0)),
                 ))
             elif record["type"] == "result":
                 result = record["result"]
                 decisions = pending.pop(result["gameId"], [])
-                if not result["finished"]:
+                if result["gameId"] in undone or not result["finished"]:
                     continue
                 by_color = outcomes(result)
                 advantages = [0.0] * len(decisions)

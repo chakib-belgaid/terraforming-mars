@@ -30,4 +30,20 @@ describe('anonymize', () => {
     expect(rows.map((row) => row.decision?.gameId ?? row.result?.gameId)).deep.eq(['g1', 'g1', 'g1']);
     expect(out.join('\n')).not.contains('g-real');
   });
+
+  it('drops every line of games that recorded an undo', () => {
+    next = 0;
+    const lines = [
+      decision('g-undone', 'red', kept),
+      JSON.stringify({type: 'undo', gameId: 'g-undone'}),
+      JSON.stringify({type: 'result', result: {gameId: 'g-undone', players: []}}),
+      decision('g-clean', 'red', kept),
+      JSON.stringify({type: 'result', result: {gameId: 'g-clean', players: []}}),
+    ];
+
+    const {lines: out, counts} = anonymize(lines, () => false, randomId);
+
+    expect(counts).deep.eq({decisions: 1, skips: 0, results: 1, dropped: 3});
+    expect(out.join('\n')).not.contains('g-undone');
+  });
 });

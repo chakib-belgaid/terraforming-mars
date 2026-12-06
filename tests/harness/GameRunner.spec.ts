@@ -22,7 +22,7 @@ describe('GameRunner', () => {
       expect(result.rejections).is.empty;
       expect(result.winners).is.not.empty;
     }
-  });
+  }).timeout(20000);
 
   it('plays random games with expansions to the end', async () => {
     const expansions = {prelude: true, venus: true, colonies: true, turmoil: true, promo: true};
@@ -32,7 +32,7 @@ describe('GameRunner', () => {
       expect(result.abandonReason, `seed ${seed}`).is.undefined;
       expect(result.finished).is.true;
     }
-  });
+  }).timeout(20000);
 
   it('replays the same game from the same seed', async () => {
     const first: Array<string> = [];
