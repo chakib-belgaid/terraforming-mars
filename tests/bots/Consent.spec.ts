@@ -63,4 +63,16 @@ describe('Consent', () => {
     expect(reloaded.shares(player)).is.true;
     expect(reloaded.isWithdrawn(first)).is.true;
   });
+
+  it('propagates persistence errors and leaves in-memory state unchanged', () => {
+    const [, player] = testGame(1);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-consent-err-'));
+    // Pointing the consent file at an existing directory guarantees atomic rename fails.
+    const consent = new Consent(false, dir);
+
+    expect(() => consent.update(player, first, true)).to.throw();
+    expect(consent.shares(player)).is.false;
+    expect(consent.contributor(player)).is.undefined;
+    expect(consent.decided(player)).is.false;
+  });
 });

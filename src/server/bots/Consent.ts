@@ -62,16 +62,26 @@ export class Consent {
     }
   }
 
-  private write(): void {
+  private writeData(data: ConsentFile): void {
     if (this.file === undefined) {
       return;
     }
-    const data: ConsentFile = {seats: Object.fromEntries(this.seats), withdrawn: [...this.withdrawn]};
+    const dir = path.dirname(this.file);
+    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
     try {
-      fs.mkdirSync(path.dirname(this.file), {recursive: true});
-      fs.writeFileSync(this.file, JSON.stringify(data, undefined, 1));
+      fs.mkdirSync(dir, {recursive: true});
+      fs.writeFileSync(tmp, JSON.stringify(data, undefined, 1));
+      fs.renameSync(tmp, this.file);
     } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      } catch {
+        // Ignore temp cleanup failure.
+      }
       console.warn(`areobot: cannot write ${this.file}`, err);
+      throw err;
     }
   }
 
@@ -103,21 +113,28 @@ export class Consent {
    * Records which browser plays `player`'s seat and, when given, the player's own decision.
    *
    * Declining withdraws the seat's contributor id, and `contributor`, for good; the browser makes
-   * a new id if the player shares again.
+   * a new id if the player shares again. Throws without mutating in-memory state if the consent
+   * file cannot be persisted.
    */
   public update(player: IPlayer, contributor: string | undefined, share: boolean | undefined): void {
     const previous = this.seats.get(player.id);
+    const nextSeats = new Map(this.seats);
+    const nextWithdrawn = new Set(this.withdrawn);
     if (share === false) {
       for (const id of [previous?.contributor, contributor]) {
         if (id !== undefined) {
-          this.withdrawn.add(id);
+          nextWithdrawn.add(id);
         }
       }
     }
-    this.seats.set(player.id, {
+    nextSeats.set(player.id, {
       contributor: share === false ? undefined : contributor ?? previous?.contributor,
       share: share ?? previous?.share,
     });
-    this.write();
+    this.writeData({seats: Object.fromEntries(nextSeats), withdrawn: [...nextWithdrawn]});
+    this.seats.clear();
+    nextSeats.forEach((value, key) => this.seats.set(key, value));
+    this.withdrawn.clear();
+    nextWithdrawn.forEach((id) => this.withdrawn.add(id));
   }
 }

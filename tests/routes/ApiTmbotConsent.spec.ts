@@ -86,4 +86,21 @@ describe('ApiTmbotConsent', () => {
     await Promise.all([emit, sent]);
     expect(res.statusCode).eq(statusCode.notFound);
   });
+
+  it('returns 500 when consent persistence fails so the client can retry withdrawal', async () => {
+    const failingConsent = new Consent(false);
+    failingConsent.update = () => {
+      throw new Error('ENOSPC: disk full');
+    };
+    const failingRoute = new ApiTmbotConsent(new BotDriver(firstChoice), failingConsent, new HumanRecorder('db/human-decisions.jsonl', failingConsent));
+
+    const sent = scaffolding.post(failingRoute, res);
+    const emit = Promise.resolve().then(() => {
+      req.emitString(JSON.stringify({contributor: 'c0123456789abcdef0123', share: false}));
+      req.emitter.emit('end');
+    });
+    await Promise.all([emit, sent]);
+
+    expect(res.statusCode).eq(statusCode.internalServerError);
+  });
 });
