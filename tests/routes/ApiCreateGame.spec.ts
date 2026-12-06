@@ -196,6 +196,14 @@ describe('ApiCreateGame', () => {
     expect(game!.awards.map((a) => a.name)).deep.eq(customMA.awards);
   });
 
+  it('creates a Train AI game when asked', async () => {
+    await postConfig({...twoPlayerConfig, trainAi: true});
+    expect(res.statusCode).eq(statusCode.ok);
+    const model = JSON.parse(res.content) as SimpleGameModel;
+    const game = await scaffolding.ctx.gameLoader.getGame(model.id);
+    expect(game?.gameOptions.trainAi).is.true;
+  });
+
   it('rejects custom milestones and awards of the wrong size', async () => {
     await postConfig({...twoPlayerConfig, randomMA: RandomMAOptionType.MANUAL, customMA: {...customMA, awards: ['Banker']}});
     expect(res.statusCode).eq(statusCode.internalServerError);

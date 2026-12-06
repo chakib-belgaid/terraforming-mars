@@ -96,6 +96,7 @@ describe('ApiGame', () => {
           'solarPhaseOption': false,
           'soloTR': false,
           'twoCorpsVariant': false,
+          'trainAi': false,
           'undoOption': false,
 
           'aresHazards': true,

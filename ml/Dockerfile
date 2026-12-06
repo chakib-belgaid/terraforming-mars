@@ -1,9 +1,15 @@
 # The game server with areobot playing the seats named "areobot...", in one image, without Python.
 #
+# Dual-target Dockerfile:
+#   - `play` (default): zero-recording local server (`chakibmed/areobot:v3-pilot-i6` / `:latest`)
+#   - `train`: adds opt-in human move recording via TMBOT_RECORD, with zero bot move suggestions
+#     (`chakibmed/areobot:v3-pilot-i6-train` / `:train`)
+#
 # Build from the repository root (copies Hard from ml/models/v3-ppo-pilot-i6 and Medium from
 # ml/models/v2-ppo-val; Easy uses the built-in heuristic):
 #   ./ml/scripts/fetch_models.sh
-#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t areobot .
+#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
+#   docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
 # SOURCE_VERSION is the version the interface shows: the build context has no .git to read it from.
 # To ship another model, set MODEL / MEDIUM_MODEL and let ml/Dockerfile.dockerignore through its files.
 ARG NODE_VERSION=26-trixie-slim
@@ -33,14 +39,13 @@ RUN npm ci --omit=dev
 RUN find node_modules/onnxruntime-web/dist -type f ! -name 'ort.node.min.js' ! -name 'ort.node.min.mjs' \
   ! -name 'ort-wasm-simd-threaded.mjs' ! -name 'ort-wasm-simd-threaded.wasm' -delete
 
-FROM node:${NODE_VERSION}
-ARG SOURCE_VERSION=unknown
-LABEL org.opencontainers.image.title="areobot" \
-      org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) for open-source Terraforming Mars" \
-      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot" \
-      org.opencontainers.image.revision="${SOURCE_VERSION}" \
-      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot/LICENSE"
-
+FROM node:${NODE_VERSION} AS base
+# Apply Debian security updates (e.g. openssl) and strip build-time package managers unused at runtime.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+  && rm -rf /var/lib/apt/lists/* \
+    /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+    /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /usr/src/app
 COPY ["LICENSE", "package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
@@ -70,3 +75,22 @@ ENV TMBOT_MODEL_MEDIUM=/usr/src/app/ml/model-medium
 VOLUME /usr/src/app/db
 EXPOSE 8080
 CMD ["node", "build/src/server/server.js"]
+
+# Opt-in human move recording image (no bot move suggestions; TMBOT_SHARE stays off by default).
+FROM base AS train
+ARG SOURCE_VERSION=unknown
+LABEL org.opencontainers.image.title="areobot-train" \
+      org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) with opt-in human move recording (no move suggestions) for open-source Terraforming Mars" \
+      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot" \
+      org.opencontainers.image.revision="${SOURCE_VERSION}" \
+      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot/LICENSE"
+ENV TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl
+
+# Default zero-recording play image (`TMBOT_RECORD` unset: recording, consent UI, and Train AI stay off).
+FROM base AS play
+ARG SOURCE_VERSION=unknown
+LABEL org.opencontainers.image.title="areobot" \
+      org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) for open-source Terraforming Mars" \
+      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot" \
+      org.opencontainers.image.revision="${SOURCE_VERSION}" \
+      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot/LICENSE"

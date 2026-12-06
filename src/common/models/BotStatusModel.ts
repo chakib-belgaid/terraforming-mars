@@ -8,4 +8,6 @@ export type BotStatusModel = {
   model?: string;
   /** Difficulty tiers available on this server when `enabled` is true, weakest to strongest. */
   difficulties?: ReadonlyArray<BotDifficulty>;
+  /** True when opt-in human move recording (`TMBOT_RECORD`) is enabled on this server. */
+  recording?: boolean;
 };

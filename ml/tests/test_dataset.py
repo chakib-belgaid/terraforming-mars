@@ -77,3 +77,103 @@ def test_model_accepts_dataset_batches(logs, cards, tmp_path):
     logits, value = model(to_mx(batch))
     assert logits.shape == batch["choice_mask"].shape
     assert value.shape == (16, 3)
+
+
+def test_samples_excludes_undone_games(tmp_path):
+    import json
+
+    log_path = tmp_path / "human.jsonl"
+    decision = lambda gid: {
+        "type": "decision",
+        "decision": {
+            "gameId": gid,
+            "step": 0,
+            "generation": 1,
+            "phase": "action",
+            "color": "red",
+            "prompt": "Pick",
+            "choices": [{"label": "Pass"}],
+            "observation": {"hand": []},
+        },
+        "choice": 0,
+    }
+    result = lambda gid: {
+        "type": "result",
+        "result": {
+            "gameId": gid,
+            "finished": True,
+            "generation": 1,
+            "players": [
+                {"color": "red", "victoryPoints": 30},
+                {"color": "blue", "victoryPoints": 20},
+            ],
+            "winners": ["red"],
+        },
+    }
+    rows = [
+        decision("g-undone"),
+        {"type": "undo", "gameId": "g-undone"},
+        decision("g-undone"),
+        result("g-undone"),
+        decision("g-clean"),
+        result("g-clean"),
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    yielded = list(samples([log_path]))
+    assert [d["gameId"] for d, _, _ in yielded] == ["g-clean"]
+
+
+def test_samples_labels_solo_win_and_loss(tmp_path):
+    import json
+
+    log_path = tmp_path / "solo.jsonl"
+    decision = lambda gid: {
+        "type": "decision",
+        "decision": {
+            "gameId": gid,
+            "step": 0,
+            "generation": 14,
+            "phase": "action",
+            "color": "blue",
+            "prompt": "Pick",
+            "choices": [{"label": "Pass"}],
+            "observation": {"hand": []},
+        },
+        "choice": 0,
+    }
+    rows = [
+        decision("g-solo-loss"),
+        {
+            "type": "result",
+            "result": {
+                "gameId": "g-solo-loss",
+                "finished": True,
+                "generation": 14,
+                "players": [{"color": "blue", "victoryPoints": 55, "megacredits": 4}],
+                "winners": [],
+            },
+        },
+        decision("g-solo-win"),
+        {
+            "type": "result",
+            "result": {
+                "gameId": "g-solo-win",
+                "finished": True,
+                "generation": 14,
+                "players": [{"color": "blue", "victoryPoints": 72, "megacredits": 4}],
+                "winners": ["blue"],
+            },
+        },
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    by_game = {d["gameId"]: outcome for d, _, outcome in samples([log_path])}
+    assert by_game["g-solo-loss"]["won"] == 0.0
+    assert by_game["g-solo-loss"]["rank"] == 0.0
+    assert by_game["g-solo-loss"]["margin"] == 0.0
+    assert by_game["g-solo-loss"]["vp"] == 55.0
+    assert by_game["g-solo-win"]["won"] == 1.0
+    assert by_game["g-solo-win"]["rank"] == 1.0
+    assert by_game["g-solo-win"]["margin"] == 0.0
+    assert by_game["g-solo-win"]["vp"] == 72.0

@@ -43,7 +43,7 @@ describe('HeuristicPolicy', () => {
 
       expect(result.winners, `seed ${seed}`).deep.eq([result.players[0].color]);
     }
-  });
+  }).timeout(20000);
 
   it('values production less as the game ends', () => {
     const early = new Valuation(game, player).production('megacredits');

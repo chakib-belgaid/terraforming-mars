@@ -157,6 +157,7 @@ function toGameOptions(config: NewGameConfig, boardName: BoardName): GameOptions
     startingCeos: config.startingCeos,
     startingCorporations: config.startingCorporations,
     startingPreludes: config.startingPreludes,
+    trainAi: config.trainAi === true,
     twoCorpsVariant: config.twoCorpsVariant,
     undoOption: config.undoOption,
   };

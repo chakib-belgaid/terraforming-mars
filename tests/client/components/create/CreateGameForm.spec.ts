@@ -297,6 +297,48 @@ describe('CreateGameForm', () => {
     }
   });
 
+  it('opens in Train AI mode from the start screen, with a bot seated, when recording is enabled', async () => {
+    const originalFetch = global.fetch;
+    const originalUrl = window.location.href;
+    try {
+      global.fetch = (() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({enabled: true, recording: true}),
+      } as Response)) as typeof fetch;
+      window.history.replaceState({}, '', '/new-game?mode=train');
+      const wrapper = shallowMount(CreateGameForm, {...globalConfig});
+      await flushPromises();
+
+      const model = wrapper.vm as unknown as CreateGameModel;
+      expect((wrapper.find('#trainAi-checkbox').element as HTMLInputElement).checked).is.true;
+      expect(model.players[1].name).eq('areobot 1');
+      expect(wrapper.vm.newGameConfig.trainAi).is.true;
+    } finally {
+      global.fetch = originalFetch;
+      window.history.replaceState({}, '', originalUrl);
+    }
+  });
+
+  it('hides Train AI when bots are enabled without move recording', async () => {
+    const originalFetch = global.fetch;
+    const originalUrl = window.location.href;
+    try {
+      global.fetch = (() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({enabled: true}),
+      } as Response)) as typeof fetch;
+      window.history.replaceState({}, '', '/new-game?mode=train');
+      const wrapper = shallowMount(CreateGameForm, {...globalConfig});
+      await flushPromises();
+
+      expect(wrapper.find('#trainAi-checkbox').exists()).is.false;
+      expect(wrapper.vm.newGameConfig.trainAi).is.false;
+    } finally {
+      global.fetch = originalFetch;
+      window.history.replaceState({}, '', originalUrl);
+    }
+  });
+
   it('seats each bot in a new seat with its own name', () => {
     const wrapper = shallowMount(CreateGameForm, {
       ...globalConfig,

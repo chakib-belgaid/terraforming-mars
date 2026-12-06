@@ -1,5 +1,6 @@
 import * as responses from '../server/responses';
 import {BotDriver} from '../bots/BotDriver';
+import {HumanRecorder} from '../bots/HumanRecorder';
 import {Handler} from './Handler';
 import {Context} from './IHandler';
 import {Request} from '../Request';
@@ -17,8 +18,10 @@ import {BotStatusModel} from '@/common/models/BotStatusModel';
 export class ApiTmbot extends Handler {
   public static readonly INSTANCE = new ApiTmbot();
 
-  /** @param driver for testing */
-  constructor(private readonly driver: BotDriver = BotDriver.INSTANCE) {
+  /** @param driver, recorder for testing */
+  constructor(
+    private readonly driver: BotDriver = BotDriver.INSTANCE,
+    private readonly recorder: HumanRecorder = HumanRecorder.INSTANCE) {
     super();
   }
 
@@ -28,6 +31,7 @@ export class ApiTmbot extends Handler {
         enabled: this.driver.enabled,
         model: this.driver.modelName,
         ...(this.driver.enabled ? {difficulties: this.driver.difficulties} : {}),
+        ...(this.driver.enabled && this.recorder.enabled ? {recording: true} : {}),
       };
       responses.writeJson(res, ctx, status);
       return;

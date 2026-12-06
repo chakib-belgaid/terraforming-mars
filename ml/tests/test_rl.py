@@ -139,6 +139,30 @@ def test_outcomes_computes_normalized_multiplayer_rank():
     np.testing.assert_allclose(out["green"]["rank"], 0.5)
 
 
+def test_outcomes_handles_solo_win_and_loss():
+    from tmbot.dataset import composite_reward, outcomes
+
+    solo_win = outcomes({
+        "winners": ["blue"],
+        "players": [{"color": "blue", "victoryPoints": 72, "megacredits": 10}],
+    })
+    assert solo_win["blue"] == {"won": 1.0, "margin": 0.0, "vp": 72.0, "rank": 1.0}
+    np.testing.assert_allclose(
+        composite_reward(solo_win["blue"]["won"], solo_win["blue"]["margin"], solo_win["blue"]["rank"]),
+        0.95,
+    )
+
+    solo_loss = outcomes({
+        "winners": [],
+        "players": [{"color": "blue", "victoryPoints": 55, "megacredits": 10}],
+    })
+    assert solo_loss["blue"] == {"won": 0.0, "margin": 0.0, "vp": 55.0, "rank": 0.0}
+    np.testing.assert_allclose(
+        composite_reward(solo_loss["blue"]["won"], solo_loss["blue"]["margin"], solo_loss["blue"]["rank"]),
+        0.05,
+    )
+
+
 def test_ppo_and_value_replay_training(tiny_model, tmp_path):
     from tmbot.train import normalize_advantages_by_players
     logs = [tmp_path / "self.jsonl.gz"]

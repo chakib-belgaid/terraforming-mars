@@ -625,7 +625,6 @@ describe('BotDriver', () => {
     const input = player.getWaitingFor()!;
     const choices = expand(input, player);
     const ecIdx = choices.findIndex((c) => c.label.includes('Earth Catapult'));
-    const spIdx = choices.findIndex((c) => c.label.includes('Sponsors'));
 
     const model: IModel = {
       description: 'ply2-terminal-max test model',

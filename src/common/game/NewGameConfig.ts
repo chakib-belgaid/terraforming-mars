@@ -43,6 +43,8 @@ export type NewGameConfig = {
 
   // Configuration
   undoOption: boolean;
+  /** True for a Train AI game: seats areobot so players can opt in to record their moves. */
+  trainAi?: boolean;
   showTimers: boolean;
   fastModeOption: boolean;
   showVP: ShowVP;
