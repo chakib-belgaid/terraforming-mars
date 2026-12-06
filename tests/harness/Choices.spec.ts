@@ -131,7 +131,7 @@ describe('Choices', () => {
     const choices = expand(input, player);
 
     expect(choices.map((choice) => choice.label)).deep.eq(['Soil Enrichment [megacredits:2 microbes:2]']);
-    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
+    expect(() => input.process(choices[0].response as InputResponse)).to.not.throw();
   });
 
   it('spends every Psychrophiles microbe on Soil Enrichment when another card has one', () => {
@@ -150,7 +150,7 @@ describe('Choices', () => {
     expect(choices.map((choice) => choice.label)).deep.eq([
       'Soil Enrichment [microbes:3]', 'Soil Enrichment [megacredits:2 microbes:2]',
     ]);
-    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
+    expect(() => input.process(choices[0].response as InputResponse)).to.not.throw();
   });
 
   it('leaves Stratospheric Birds the floater it removes', () => {
@@ -165,7 +165,7 @@ describe('Choices', () => {
     const choices = expand(input, player);
 
     expect(choices.map((choice) => choice.label)).deep.eq(['Stratospheric Birds [megacredits:6 floaters:2]']);
-    expect(() => input.process(choices[0].response as InputResponse, player)).to.not.throw();
+    expect(() => input.process(choices[0].response as InputResponse)).to.not.throw();
   });
 
   it('asks the parts of a large AndOptions in turn', async () => {
