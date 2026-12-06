@@ -23,11 +23,13 @@ import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
 import {GameLoader} from '@/server/database/GameLoader';
 import {testGame} from '../TestGame';
+import {GameOptions} from '@/server/game/GameOptions';
+import {Consent} from '@/server/bots/Consent';
 
-function newGame(): [IGame, Player, Player] {
+function newGame(options: Partial<GameOptions> = {}): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
   const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-bot-test');
-  const game = Game.newInstance('g-bot-test', [human, bot], human, 's-bot-test', {}, new SeededRandom(0.25));
+  const game = Game.newInstance('g-bot-test', [human, bot], human, 's-bot-test', options, new SeededRandom(0.25));
   return [game, human, bot];
 }
 
@@ -148,6 +150,44 @@ describe('BotDriver', () => {
     expect(asked).has.length(1);
     expect(bot.getWaitingFor()?.optional).is.true;
     expect(human.needsToDraft).is.true;
+  });
+
+  it('suggests an answer to a person in a Train AI game, without changing the game', async () => {
+    const [, human] = newGame({trainAi: true});
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
+    const input = human.getWaitingFor();
+
+    const suggestion = await driver.suggest(human);
+
+    expect(human.getWaitingFor()).eq(input);
+    expect(suggestion?.requestId).eq(human.requestId);
+    expect(suggestion?.steps[0].prompt).eq('Select corporation');
+    expect(driver.suggestionFor(human)).eq(suggestion);
+    human.process(suggestion!.response);
+    expect(human.pickedCorporationCard?.name).eq(human.dealtCorporationCards[0].name);
+    expect(driver.suggestionFor(human)).is.undefined;
+  });
+
+  it('suggests nothing outside Train AI games', async () => {
+    const [game, human] = newGame();
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
+
+    expect(driver.advises(game)).is.false;
+    expect(await driver.suggest(human)).is.undefined;
+  });
+
+  it('works out, unseen, what it would answer for a person who shares', async () => {
+    const [game, human] = newGame();
+    const consent = new Consent(false);
+    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0, undefined, consent);
+    await driver.shadow(game);
+    expect(driver.suggestionFor(human), 'not sharing').is.undefined;
+
+    consent.update(human, 'c0123456789abcdef0123', true);
+    await driver.shadow(game);
+
+    expect(driver.suggestionFor(human)?.requestId).eq(human.requestId);
+    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
   });
 
   it('ignores answers outside the choices', async () => {

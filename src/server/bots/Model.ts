@@ -2,6 +2,11 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type * as Ort from 'onnxruntime-web';
+import {IGame} from '@/server/IGame';
+import {IPlayer} from '@/server/IPlayer';
+import {InputResponse} from '@/common/inputs/InputResponse';
+import {Choice} from '@/server/harness/Choices';
+import {describeSpaces, observe} from '@/server/harness/Observation';
 import {Decision} from '@/server/harness/Policy';
 import {CardTable} from './CardTable';
 import {EncodableDecision, encodeDecision} from './Encoder';
@@ -16,6 +21,55 @@ export type ModelScore = {
   logits: Float32Array;
   value: Float32Array;
 };
+
+/** One decision the bot made while answering an input. */
+export type SuggestionStep = {
+  prompt: string;
+  /** Labels of the choices offered. */
+  choices: ReadonlyArray<string>;
+  /** Index of the choice the bot picked. */
+  choice: number;
+};
+
+/** The bot's answer to the input a person is waiting for, offered as advice. */
+export type Suggestion = {
+  /** The player's request this answers. Stale once the player's request id changes. */
+  requestId: string;
+  response: InputResponse;
+  /** Each decision the bot made on the way to `response`, in order. */
+  steps: ReadonlyArray<SuggestionStep>;
+};
+
+/**
+ * Builds the decision `player` faces when picking one of `choices` for `prompt`, as `player` sees `game` now.
+ *
+ * `pendingCards` are the cards already picked earlier in the same input, such as a draft's first pick.
+ */
+export function botDecision(
+  game: IGame,
+  player: IPlayer,
+  step: number,
+  prompt: string,
+  choices: ReadonlyArray<Choice>,
+  pendingCards?: ReadonlyArray<string>,
+): BotDecision {
+  return {
+    gameId: game.id,
+    step,
+    generation: game.generation,
+    phase: game.phase,
+    color: player.color,
+    prompt,
+    choices: choices.map((choice) => ({
+      label: choice.label,
+      response: choice.response,
+      ...(choice.meta === undefined ? {} : {meta: choice.meta}),
+    })),
+    observation: observe(game, player),
+    spaces: describeSpaces(game, player, choices.map((choice) => choice.response)),
+    ...(pendingCards === undefined || pendingCards.length === 0 ? {} : {pendingCards}),
+  };
+}
 
 /** A trained model that picks one of a decision's choices. */
 export interface IModel {

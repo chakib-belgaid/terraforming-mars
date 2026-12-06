@@ -16,6 +16,8 @@ export type GameOptions = {
 
   // Configuration
   undoOption: boolean;
+  /** True when the bot suggests each person's moves and their decisions are recorded to train it. */
+  trainAi: boolean;
   showTimers: boolean;
   fastModeOption: boolean;
   showVP: ShowVP;
@@ -106,5 +108,6 @@ export const DEFAULT_GAME_OPTIONS: GameOptions = {
   startingPreludes: constants.PRELUDE_CARDS_DEALT_PER_PLAYER,
   automa: false,
   undoOption: false,
+  trainAi: false,
   twoCorpsVariant: false,
 };

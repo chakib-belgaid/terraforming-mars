@@ -76,7 +76,8 @@ export type GameResult = {
 /** Receives each decision and the index the policy picked. */
 export type DecisionListener = (decision: Decision, choice: number) => void;
 
-function playerResult(player: IPlayer): PlayerResult {
+/** Describes where `player` stands now. */
+export function playerResult(player: IPlayer): PlayerResult {
   return {
     color: player.color,
     corporations: player.playedCards.filter(isICorporationCard).map(toName),
@@ -86,7 +87,8 @@ function playerResult(player: IPlayer): PlayerResult {
   };
 }
 
-function winners(players: ReadonlyArray<PlayerResult>): Array<Color> {
+/** Colors with the most victory points, ties broken by M€. */
+export function winners(players: ReadonlyArray<PlayerResult>): Array<Color> {
   const best = Math.max(...players.map((p) => p.victoryPoints));
   const leaders = players.filter((p) => p.victoryPoints === best);
   const richest = Math.max(...leaders.map((p) => p.megacredits));

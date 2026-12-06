@@ -181,6 +181,7 @@ export class ApiCreateGame extends Handler {
         startingPreludes: gameReq.startingPreludes,
         twoCorpsVariant: gameReq.twoCorpsVariant,
         undoOption: gameReq.undoOption,
+        trainAi: gameReq.trainAi === true,
       };
 
       let game: IGame;

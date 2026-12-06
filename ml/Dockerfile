@@ -47,6 +47,8 @@ RUN useradd --system --home-dir /usr/src/app tfm && mkdir db && chown tfm db
 USER tfm
 
 ENV TMBOT_MODEL=/usr/src/app/ml/model
+# People's decisions, for fine-tuning the model: see "Record people's games" in ml/README.md.
+ENV TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl
 VOLUME /usr/src/app/db
 EXPOSE 8080
 CMD ["node", "build/src/server/server.js"]
