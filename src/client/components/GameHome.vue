@@ -7,6 +7,7 @@
         <span class="turn-order" v-i18n>{{ getTurnOrder(index) }}</span>
         <span :class="'color-square ' + getPlayerCubeColorClass(player.color)">{{ playerSymbol(player.color) }}</span>
         <span class="player-name"><a :href="getHref(player.id)">{{ player.name }}</a></span>
+        <span v-if="botLabelFor(player.id) !== undefined" class="game-home-bot-badge">{{ botLabelFor(player.id) }}</span>
         <AppButton title="copy" size="tiny" @click="copyUrl(player.id)" />
         <span v-if="isPlayerUrlCopied(player.id)" class="copied-notice"><span v-i18n>Copied!</span></span>
       </li>
@@ -19,6 +20,10 @@
       </li>
     </ul>
 
+    <div v-if="botsAvailable && game !== undefined" class="game-home-bot-actions">
+      <AppButton title="Manage bots" @click="openBotDialog" />
+    </div>
+
     <div class="spacing-setup"></div>
 
     <PurgeWarning :expectedPurgeTimeMs="game.expectedPurgeTimeMs" />
@@ -28,6 +33,13 @@
       <h1 v-i18n>Game settings</h1>
       <GameSetupDetail :gameOptions="game.gameOptions" :playerNumber="game.players.length" :lastSoloGeneration="game.lastSoloGeneration" />
     </div>
+    <BotSeatDialog
+      v-if="botsAvailable && game !== undefined"
+      ref="botSeatDialog"
+      :difficulties="botDifficulties"
+      :initial-link="'game?id=' + game.id"
+      @updated="loadGameBotSeats"
+    />
   </div>
 </template>
 
@@ -36,12 +48,16 @@
 import {defineComponent} from 'vue';
 import {SimpleGameModel} from '@/common/models/SimpleGameModel';
 import AppButton from '@/client/components/common/AppButton.vue';
+import BotSeatDialog from '@/client/components/BotSeatDialog.vue';
 import PurgeWarning from '@/client/components/common/PurgeWarning.vue';
 import HomeLink from '@/client/components/common/HomeLink.vue';
 import {playerColorClass} from '@/common/utils/utils';
 import GameSetupDetail from '@/client/components/GameSetupDetail.vue';
-import {ParticipantId} from '@/common/Types';
+import {ParticipantId, PlayerId} from '@/common/Types';
 import {Color} from '@/common/Color';
+import {paths} from '@/common/app/paths';
+import {BOT_NAME_PREFIX, BotDifficulty, DEFAULT_BOT_DIFFICULTY} from '@/common/bots/botNames';
+import {BotGameSeatsModel, BotSeatStatusModel, BotStatusModel} from '@/common/models/BotStatusModel';
 import {playerSymbol} from '@/client/utils/playerSymbol';
 import {setDocumentTitle} from '../utils/documentTitle';
 
@@ -73,6 +89,7 @@ export default defineComponent({
   components: {
     HomeLink,
     AppButton,
+    BotSeatDialog,
     GameSetupDetail,
     PurgeWarning,
   },
@@ -82,6 +99,9 @@ export default defineComponent({
       // Variable to keep the state for the current copied player id. Used to display message of which button and which player playable link is currently in the clipboard
       urlCopiedPlayerId: DEFAULT_COPIED_PLAYER_ID,
       previousViewport: '',
+      botsAvailable: false,
+      botDifficulties: ['easy', DEFAULT_BOT_DIFFICULTY] as ReadonlyArray<BotDifficulty>,
+      botSeats: {} as Record<PlayerId, BotSeatStatusModel>,
     };
   },
   computed: {
@@ -130,8 +150,57 @@ export default defineComponent({
     playerSymbol(color: Color) {
       return playerSymbol(color);
     },
+    botLabelFor(playerId: PlayerId): string | undefined {
+      const seat = this.botSeats[playerId];
+      if (seat === undefined || !seat.bot) {
+        return undefined;
+      }
+      return `${BOT_NAME_PREFIX} (${seat.difficulty ?? DEFAULT_BOT_DIFFICULTY})`;
+    },
+    async loadBotStatus(): Promise<void> {
+      try {
+        const response = await fetch(paths.API_TMBOT);
+        if (!response.ok) {
+          return;
+        }
+        const status: BotStatusModel = await response.json();
+        this.botsAvailable = status.enabled === true;
+        if (Array.isArray(status.difficulties) && status.difficulties.length > 0) {
+          this.botDifficulties = status.difficulties;
+        }
+        if (this.botsAvailable) {
+          await this.loadGameBotSeats();
+        }
+      } catch {
+        // Ignore when the server does not expose bot status.
+      }
+    },
+    async loadGameBotSeats(): Promise<void> {
+      if (this.game === undefined) {
+        return;
+      }
+      try {
+        const response = await fetch(`${paths.API_TMBOT}?gameId=${encodeURIComponent(this.game.id)}`);
+        if (!response.ok) {
+          return;
+        }
+        const data: BotGameSeatsModel = await response.json();
+        const nextSeats: Record<PlayerId, BotSeatStatusModel> = {};
+        for (const seat of data.seats) {
+          nextSeats[seat.id] = seat;
+        }
+        this.botSeats = nextSeats;
+      } catch {
+        // Ignore transient status fetch errors.
+      }
+    },
+    openBotDialog(): void {
+      const dialog = this.$refs.botSeatDialog as InstanceType<typeof BotSeatDialog> | undefined;
+      void dialog?.open(`game?id=${this.game.id}`);
+    },
   },
   mounted() {
+    void this.loadBotStatus();
     // Reset the copied player id after 3 seconds to hide the "copied" message
     setInterval(this.setCopiedIdToDefault, 3000);
     setDocumentTitle(this.game.name);

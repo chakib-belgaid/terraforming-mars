@@ -11,6 +11,11 @@ const BOT_NUMBER_PATTERN = /^areobot\s+(\d+)(?:\s|$|\()/i;
 const EASY_PATTERN = /(?:\b|\()easy(?:\b|\))/i;
 const MEDIUM_PATTERN = /(?:\b|\()medium(?:\b|\))/i;
 
+/** True when `value` names a selectable bot strength tier. */
+export function isBotDifficulty(value: unknown): value is BotDifficulty {
+  return typeof value === 'string' && (BOT_DIFFICULTIES as ReadonlyArray<string>).includes(value);
+}
+
 /** True when a seat named `name` belongs to the bot. */
 export function isBotName(name: string): boolean {
   return name.toLowerCase().startsWith(BOT_NAME_PREFIX);
@@ -31,8 +36,8 @@ export function botDifficulty(name: string): BotDifficulty {
 }
 
 /**
- * The first of `"areobot 1"`, `"areobot 2"`, ... (with `" (easy)"` or `" (medium)"` for non-default
- * tiers) whose number no seat in `names` uses.
+ * The first of `"areobot 1 (<difficulty>)"`, `"areobot 2 (<difficulty>)"`, ... whose number no
+ * seat in `names` uses.
  */
 export function nextBotName(
   names: ReadonlyArray<string>,
@@ -49,6 +54,5 @@ export function nextBotName(
   while (takenNumbers.has(n)) {
     n++;
   }
-  const suffix = difficulty === DEFAULT_BOT_DIFFICULTY ? '' : ` (${difficulty})`;
-  return `${BOT_NAME_PREFIX} ${n}${suffix}`;
+  return `${BOT_NAME_PREFIX} ${n} (${difficulty})`;
 }

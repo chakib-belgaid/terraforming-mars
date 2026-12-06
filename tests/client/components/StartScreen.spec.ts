@@ -16,21 +16,22 @@ describe('StartScreen', () => {
     expect(wrapper.exists()).to.be.true;
   });
 
-  it('offers Train AI only when both bots and move recording are enabled', async () => {
-    const cases: Array<{status: {enabled: boolean, recording?: boolean}, expected: boolean}> = [
-      {status: {enabled: true, recording: true}, expected: true},
-      {status: {enabled: true}, expected: false},
-      {status: {enabled: false, recording: true}, expected: false},
+  it('offers Add bot to game whenever bots are enabled and Train AI only when recording is also enabled', async () => {
+    const cases: Array<{status: {enabled: boolean, recording?: boolean}, addBot: boolean, trainAi: boolean}> = [
+      {status: {enabled: true, recording: true}, addBot: true, trainAi: true},
+      {status: {enabled: true}, addBot: true, trainAi: false},
+      {status: {enabled: false, recording: true}, addBot: false, trainAi: false},
     ];
-    for (const {status, expected} of cases) {
+    for (const {status, addBot, trainAi} of cases) {
       vi.stubGlobal('fetch', vi.fn(async () => ({ok: true, json: async () => status}) as Response));
       const wrapper = shallowMount(StartScreen, {...globalConfig});
       await flushPromises();
 
-      const link = wrapper.find('.start-screen-link--train-ai');
-      expect(link.exists()).eq(expected);
-      if (expected) {
-        expect(link.attributes('href')).eq('new-game?mode=train');
+      expect(wrapper.find('.start-screen-link--add-bot').exists()).eq(addBot);
+      const trainLink = wrapper.find('.start-screen-link--train-ai');
+      expect(trainLink.exists()).eq(trainAi);
+      if (trainAi) {
+        expect(trainLink.attributes('href')).eq('new-game?mode=train');
       }
     }
   });

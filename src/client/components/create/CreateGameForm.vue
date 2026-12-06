@@ -883,7 +883,7 @@ export default defineComponent({
       case 'hard': return this.$t('Hard');
       }
     },
-    /** Seats a bot, named "areobot N" (or "areobot N (tier)"), in the first unnamed seat after the first, or in a new seat. */
+    /** Seats a bot, named "areobot N (tier)", in the first unnamed seat after the first, or in a new seat. */
     addBot() {
       let index = this.emptyOpponentSeat;
       if (index === undefined) {
