@@ -5,7 +5,7 @@ import {IPlayer} from '@/server/IPlayer';
 import {PlayerInput} from '@/server/PlayerInput';
 import {Phase} from '@/common/Phase';
 import {PlayerId} from '@/common/Types';
-import {isBotName} from '@/common/bots/botNames';
+import {BotDifficulty, botDifficulty, isBotName} from '@/common/bots/botNames';
 import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
@@ -13,7 +13,7 @@ import {DecisionContext} from '@/server/harness/Policy';
 import {Consent} from './Consent';
 import {HumanRecorder} from './HumanRecorder';
 import {LookaheadConfig, chooseWithLookahead, lookaheadFromEnvironment} from './Lookahead';
-import {BotDecision, IModel, Suggestion, SuggestionStep, botDecision, modelFromEnvironment} from './Model';
+import {BotDecision, IModel, ModelRegistry, Suggestion, SuggestionStep, botDecision, modelFromEnvironment, tierModelsFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
 const MAX_MOVES_PER_WAKE = 2000;
@@ -49,7 +49,8 @@ export class BotDriver {
     Number(process.env.TMBOT_DELAY_MS ?? 0),
     process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'),
     Consent.INSTANCE,
-    lookaheadFromEnvironment());
+    lookaheadFromEnvironment(),
+    tierModelsFromEnvironment());
 
   private readonly running = new Set<string>();
   private readonly again = new Set<string>();
@@ -69,6 +70,7 @@ export class BotDriver {
     private readonly seatsFile: string | undefined = undefined,
     private readonly consent: Consent = new Consent(false),
     private readonly lookahead: LookaheadConfig | undefined = undefined,
+    private readonly tierModels: ModelRegistry = {},
   ) {
     this.seats = new Set(this.readSeats());
   }
@@ -121,9 +123,30 @@ export class BotDriver {
     return this.model?.name;
   }
 
-  /** True when the bot suggests answers to the people playing `game`: a Train AI game, with a model. */
+  /** Difficulty tiers available on this server, weakest to strongest. */
+  public get difficulties(): ReadonlyArray<BotDifficulty> {
+    if (!this.enabled) {
+      return [];
+    }
+    const tiers: Array<BotDifficulty> = ['easy'];
+    if (this.tierModels.medium !== undefined) {
+      tiers.push('medium');
+    }
+    tiers.push('hard');
+    return tiers;
+  }
+
+  /**
+   * True when the bot suggests answers to the person playing `game`: a single-human Train AI
+   * game, with a model. Multi-human tables are excluded so advisor mode cannot assist against
+   * other human players.
+   */
   public advises(game: IGame): boolean {
-    return this.enabled && game.gameOptions.trainAi === true;
+    if (!this.enabled || game.gameOptions.trainAi !== true) {
+      return false;
+    }
+    const humans = game.players.filter((player) => !this.isBot(player)).length;
+    return humans <= 1;
   }
 
   /** True when the bot works out, unseen, what it would answer for `player`: a person who shares their moves. */
@@ -151,7 +174,7 @@ export class BotDriver {
     const steps: Array<SuggestionStep> = [];
     resetTableauCardState(player);
     const response = await decide(input, player, async (prompt, choices, part, pendingCards) => {
-      const choice = await this.ask(player.game, player, prompt, choices, part, pendingCards);
+      const choice = await this.ask(player.game, player, prompt, choices, part, pendingCards, true);
       steps.push({prompt, choices: choices.map((c) => c.label), choice});
       return choice;
     });
@@ -275,22 +298,42 @@ export class BotDriver {
     choices: ReadonlyArray<Choice>,
     input: PlayerInput,
     pendingCards?: ReadonlyArray<string>,
+    usePrimaryModel: boolean = false,
   ): Promise<number> {
     const decision = botDecision(game, player, this.step++, prompt, choices, pendingCards);
     const context: DecisionContext = {game, player, input, choices};
-    const choice = await this.askModel(decision, context);
+    const difficulty = usePrimaryModel ? 'hard' : botDifficulty(player.name);
+    if (difficulty === 'easy' && this.tierModels.easy === undefined) {
+      return this.fallback.choose(decision, context);
+    }
+    const model = this.modelFor(difficulty);
+    const choice = await this.askModel(decision, context, model);
     return choice ?? this.fallback.choose(decision, context);
   }
 
+  private modelFor(difficulty: BotDifficulty): IModel | undefined {
+    if (difficulty === 'easy') {
+      return this.tierModels.easy;
+    }
+    if (difficulty === 'medium') {
+      return this.tierModels.medium ?? this.model;
+    }
+    return this.model;
+  }
+
   /* The model's pick, or undefined when it cannot give a valid one. */
-  private async askModel(decision: BotDecision, context: DecisionContext): Promise<number | undefined> {
-    if (this.model === undefined) {
+  private async askModel(
+    decision: BotDecision,
+    context: DecisionContext,
+    model: IModel | undefined = this.model,
+  ): Promise<number | undefined> {
+    if (model === undefined) {
       return undefined;
     }
     try {
       const choice = this.lookahead !== undefined ?
-        await chooseWithLookahead(this.model, decision, context, this.lookahead) :
-        await this.model.choose(decision);
+        await chooseWithLookahead(model, decision, context, this.lookahead) :
+        await model.choose(decision);
       if (Number.isInteger(choice) && choice >= 0 && choice < decision.choices.length) {
         return choice;
       }
@@ -299,7 +342,7 @@ export class BotDriver {
       const now = Date.now();
       if (now - this.lastModelError > ERROR_LOG_INTERVAL_MS) {
         this.lastModelError = now;
-        console.warn(`tmbot: ${this.model.description} failed (${err instanceof Error ? err.message : err}); using the heuristic`);
+        console.warn(`tmbot: ${model.description} failed (${err instanceof Error ? err.message : err}); using the heuristic`);
       }
       return undefined;
     }

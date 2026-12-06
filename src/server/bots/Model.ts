@@ -4,6 +4,7 @@ import * as path from 'path';
 import type * as Ort from 'onnxruntime-web';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {BotDifficulty} from '@/common/bots/botNames';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {Choice} from '@/server/harness/Choices';
 import {describeSpaces, observe} from '@/server/harness/Observation';
@@ -258,6 +259,20 @@ export class OnnxModel implements IModel {
   }
 }
 
+/** Optional per-difficulty models loaded alongside the primary (`hard`) model. */
+export type ModelRegistry = Partial<Record<BotDifficulty, IModel>>;
+
+function onnxFromDir(envName: string, dir: string | undefined): IModel | undefined {
+  if (dir === undefined || dir === '') {
+    return undefined;
+  }
+  if (fs.existsSync(path.join(dir, 'model.onnx'))) {
+    return new OnnxModel(dir);
+  }
+  console.warn(`tmbot: ${envName} ${dir} has no model.onnx (see ml/tmbot/export_onnx.py)`);
+  return undefined;
+}
+
 /**
  * The model the environment names, or undefined for none.
  *
@@ -265,13 +280,28 @@ export class OnnxModel implements IModel {
  * `TMBOT_URL` names a model service.
  */
 export function modelFromEnvironment(env: Readonly<Record<string, string | undefined>> = process.env): IModel | undefined {
-  const dir = env.TMBOT_MODEL;
-  if (dir !== undefined && dir !== '') {
-    if (fs.existsSync(path.join(dir, 'model.onnx'))) {
-      return new OnnxModel(dir);
-    }
-    console.warn(`tmbot: TMBOT_MODEL ${dir} has no model.onnx (see ml/tmbot/export_onnx.py)`);
+  const onnx = onnxFromDir('TMBOT_MODEL', env.TMBOT_MODEL);
+  if (onnx !== undefined) {
+    return onnx;
   }
   const url = env.TMBOT_URL;
   return url !== undefined && url !== '' ? new ServiceModel(url) : undefined;
+}
+
+/**
+ * Optional lower-tier ONNX models named by `TMBOT_MODEL_MEDIUM` and `TMBOT_MODEL_EASY`.
+ *
+ * When `TMBOT_MODEL_EASY` is unset, `easy` bot seats use the built-in heuristic policy directly.
+ */
+export function tierModelsFromEnvironment(env: Readonly<Record<string, string | undefined>> = process.env): ModelRegistry {
+  const models: ModelRegistry = {};
+  const medium = onnxFromDir('TMBOT_MODEL_MEDIUM', env.TMBOT_MODEL_MEDIUM);
+  if (medium !== undefined) {
+    models.medium = medium;
+  }
+  const easy = onnxFromDir('TMBOT_MODEL_EASY', env.TMBOT_MODEL_EASY);
+  if (easy !== undefined) {
+    models.easy = easy;
+  }
+  return models;
 }

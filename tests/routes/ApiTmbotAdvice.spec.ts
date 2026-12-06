@@ -50,4 +50,17 @@ describe('ApiTmbotAdvice', () => {
     expect(advice?.labels[0]).eq(`cards ${human.dealtCorporationCards[0].name}`);
     expect(advice?.response.type).eq('initialCards');
   });
+
+  it('is not found in a multi-human Train AI game', async () => {
+    const alice = new Player('alice', 'red', false, 0, 'p-red-multi');
+    const bob = new Player('bob', 'green', false, 0, 'p-green-multi');
+    const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-multi');
+    const game = Game.newInstance('g-advice-multi', [alice, bob, bot], alice, 's-advice-multi', {trainAi: true}, new SeededRandom(0.5));
+    await scaffolding.ctx.gameLoader.add(game);
+    scaffolding.url = `/api/tmbot/advice?id=${alice.id}`;
+
+    await scaffolding.get(new ApiTmbotAdvice(new BotDriver(firstChoice)), res);
+
+    expect(res.statusCode).eq(statusCode.notFound);
+  });
 });

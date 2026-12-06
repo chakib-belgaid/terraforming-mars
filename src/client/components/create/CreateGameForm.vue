@@ -14,12 +14,17 @@
               </label>
             </div>
             <div v-if="botsAvailable" class="create-game-bot-buttons">
+              <select v-if="botDifficulties.length > 1" v-model="botDifficulty" class="create-game-bot-difficulty" aria-label="Bot difficulty">
+                <option v-for="tier in botDifficulties" :key="tier" :value="tier">
+                  {{ botDifficultyLabel(tier) }}
+                </option>
+              </select>
               <AppButton class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
               <AppButton class="create-game-remove-bot" title="Remove bot" :disabled="lastBotSeat === undefined" @click="removeBot" />
             </div>
             <template v-if="botsAvailable">
               <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
-              <label for="trainAi-checkbox" title="The bot suggests each of your moves, and your decisions are recorded to train it">
+              <label for="trainAi-checkbox" title="Single-human companion mode: the bot suggests each of your moves (off when 2+ humans play)">
                 <span v-i18n>Train AI</span>
               </label>
             </template>
@@ -592,7 +597,7 @@ import {sanitizeEscapeVelocityOptions} from '@/common/game/escapeVelocity';
 import {validateNewGameConfig, validationDetails, ValidationErrors} from '@/common/game/validateNewGameConfig';
 import ValidationErrorsPopup from './ValidationErrorsPopup.vue';
 import {getPreferences, PreferencesManager} from '@/client/utils/PreferencesManager';
-import {isBotName, nextBotName} from '@/common/bots/botNames';
+import {BotDifficulty, DEFAULT_BOT_DIFFICULTY, isBotName, nextBotName} from '@/common/bots/botNames';
 import {BotStatusModel} from '@/common/models/BotStatusModel';
 
 /** The most seats a game has, as the № of Players choices offer. */
@@ -609,6 +614,10 @@ type FormModel = {
   previousViewport: string;
   /** True when the server plays bot seats. */
   botsAvailable: boolean;
+  /** Difficulty tiers advertised by the server. */
+  botDifficulties: ReadonlyArray<BotDifficulty>;
+  /** Difficulty used by the next "Add bot" click. */
+  botDifficulty: BotDifficulty;
 };
 
 export default defineComponent({
@@ -621,6 +630,8 @@ export default defineComponent({
       uploading: false,
       previousViewport: '',
       botsAvailable: false,
+      botDifficulties: ['easy', DEFAULT_BOT_DIFFICULTY],
+      botDifficulty: DEFAULT_BOT_DIFFICULTY,
     };
   },
   components: {
@@ -837,6 +848,12 @@ export default defineComponent({
         if (response.ok) {
           const status: BotStatusModel = await response.json();
           this.botsAvailable = status.enabled === true;
+          if (Array.isArray(status.difficulties) && status.difficulties.length > 0) {
+            this.botDifficulties = status.difficulties;
+            if (!this.botDifficulties.includes(this.botDifficulty)) {
+              this.botDifficulty = this.botDifficulties[this.botDifficulties.length - 1];
+            }
+          }
           if (this.botsAvailable && this.trainAi && this.lastBotSeat === undefined) {
             this.addBot();
           }
@@ -845,7 +862,14 @@ export default defineComponent({
         // A server that cannot say plays no bots.
       }
     },
-    /** Seats a bot, named "tmbot N", in the first unnamed seat after the first, or in a new seat. */
+    botDifficultyLabel(tier: BotDifficulty): string {
+      switch (tier) {
+      case 'easy': return 'Bot: Easy';
+      case 'medium': return 'Bot: Medium';
+      case 'hard': return 'Bot: Hard';
+      }
+    },
+    /** Seats a bot, named "tmbot N" (or "tmbot N (tier)"), in the first unnamed seat after the first, or in a new seat. */
     addBot() {
       let index = this.emptyOpponentSeat;
       if (index === undefined) {
@@ -855,7 +879,7 @@ export default defineComponent({
         index = this.playersCount;
         this.playersCount++;
       }
-      this.players[index].name = nextBotName(this.getPlayers.map((player) => player.name));
+      this.players[index].name = nextBotName(this.getPlayers.map((player) => player.name), this.botDifficulty);
     },
     /**
      * Removes the last bot seat after the first.

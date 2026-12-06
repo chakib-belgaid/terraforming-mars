@@ -24,7 +24,11 @@ export class ApiTmbot extends Handler {
 
   public override async get(_req: Request, res: Response, ctx: Context): Promise<void> {
     if (ctx.urlParams.stringOrUndefined('id') === undefined) {
-      const status: BotStatusModel = {enabled: this.driver.enabled, model: this.driver.modelName};
+      const status: BotStatusModel = {
+        enabled: this.driver.enabled,
+        model: this.driver.modelName,
+        ...(this.driver.enabled ? {difficulties: this.driver.difficulties} : {}),
+      };
       responses.writeJson(res, ctx, status);
       return;
     }

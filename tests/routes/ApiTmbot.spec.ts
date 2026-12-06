@@ -15,11 +15,34 @@ describe('ApiTmbot', () => {
     res = new MockResponse();
   });
 
-  it('says the bot is on without a player id', async () => {
+  it('says the bot is on without a player id, with available difficulties', async () => {
     scaffolding.url = '/api/tmbot';
     await scaffolding.get(new ApiTmbot(new BotDriver(new ServiceModel('http://model'))), res);
     expect(res.statusCode).eq(statusCode.ok);
-    expect(JSON.parse(res.content)).deep.eq({enabled: true, model: 'service http://model'});
+    expect(JSON.parse(res.content)).deep.eq({
+      enabled: true,
+      model: 'service http://model',
+      difficulties: ['easy', 'hard'],
+    });
+  });
+
+  it('includes medium difficulty when a medium tier model is configured', async () => {
+    scaffolding.url = '/api/tmbot';
+    const driver = new BotDriver(
+      new ServiceModel('http://hard'),
+      0,
+      undefined,
+      undefined,
+      undefined,
+      {medium: new ServiceModel('http://medium')},
+    );
+    await scaffolding.get(new ApiTmbot(driver), res);
+    expect(res.statusCode).eq(statusCode.ok);
+    expect(JSON.parse(res.content)).deep.eq({
+      enabled: true,
+      model: 'service http://hard',
+      difficulties: ['easy', 'medium', 'hard'],
+    });
   });
 
   it('says the bot is off without a model', async () => {

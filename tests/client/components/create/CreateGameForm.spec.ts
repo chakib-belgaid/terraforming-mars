@@ -397,4 +397,33 @@ describe('CreateGameForm', () => {
 
     expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['tmbot 1', 'green']]);
   });
+
+  it('seats bots with the selected difficulty tier from api/tmbot', async () => {
+    const originalFetch = global.fetch;
+    try {
+      global.fetch = (() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({enabled: true, difficulties: ['easy', 'medium', 'hard']}),
+      } as Response)) as typeof fetch;
+      const wrapper = shallowMount(CreateGameForm, {...globalConfig});
+      await flushPromises();
+
+      expect(wrapper.vm.botDifficulties).deep.eq(['easy', 'medium', 'hard']);
+      wrapper.vm.botDifficulty = 'easy';
+      wrapper.vm.addBot();
+      wrapper.vm.botDifficulty = 'medium';
+      wrapper.vm.addBot();
+      wrapper.vm.botDifficulty = 'hard';
+      wrapper.vm.addBot();
+
+      expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq([
+        '',
+        'tmbot 1 (easy)',
+        'tmbot 2 (medium)',
+        'tmbot 3',
+      ]);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });

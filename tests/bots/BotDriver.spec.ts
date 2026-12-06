@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
 import {DEFAULT_LOOKAHEAD, chooseWithLookahead, lookaheadFromEnvironment} from '@/server/bots/Lookahead';
-import {BotDecision, IModel, ModelScore, ServiceModel} from '@/server/bots/Model';
+import {BotDecision, IModel, ModelScore, OnnxModel, ServiceModel} from '@/server/bots/Model';
 import {expand} from '@/server/harness/Choices';
 import {observe} from '@/server/harness/Observation';
 import {Color} from '@/common/Color';
@@ -703,5 +703,127 @@ describe('BotDriver', () => {
     const picked = await chooseWithLookahead(model, decision, {game, player, input, choices}, DEFAULT_LOOKAHEAD);
 
     expect(picked).eq(ecIdx);
+  });
+
+  it('routes bot seats by difficulty tier: easy heuristic, medium tier model, hard primary model', async () => {
+    const human = new Player('human', 'red', false, 0, 'p-red-tiers');
+    const easyBot = new Player('tmbot 1 (easy)', 'blue', false, 0, 'p-blue-tiers');
+    const mediumBot = new Player('tmbot 2 (medium)', 'green', false, 0, 'p-green-tiers');
+    const hardBot = new Player('tmbot 3', 'yellow', false, 0, 'p-yellow-tiers');
+    const game = Game.newInstance('g-tiers', [human, easyBot, mediumBot, hardBot], human, 's-tiers', {}, new SeededRandom(0.5));
+    const hardAsked: Array<Color> = [];
+    const mediumAsked: Array<Color> = [];
+    const hardModel: IModel = {
+      description: 'hard test model',
+      name: 'hard',
+      choose: (d) => {
+        hardAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const mediumModel: IModel = {
+      description: 'medium test model',
+      name: 'medium',
+      choose: (d) => {
+        mediumAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const driver = new BotDriver(hardModel, 0, undefined, new Consent(false), undefined, {medium: mediumModel});
+
+    expect(driver.difficulties).deep.eq(['easy', 'medium', 'hard']);
+    await driver.play(game);
+
+    expect(easyBot.getWaitingFor()).is.undefined;
+    expect(mediumBot.getWaitingFor()).is.undefined;
+    expect(hardBot.getWaitingFor()).is.undefined;
+    expect(hardAsked).is.not.empty;
+    expect(mediumAsked).is.not.empty;
+    expect(hardAsked.every((c) => c === 'yellow')).is.true;
+    expect(mediumAsked.every((c) => c === 'green')).is.true;
+  });
+
+  it('falls back to the primary model when a medium seat runs without a medium tier model', async () => {
+    const human = new Player('human', 'red', false, 0, 'p-red-med-fallback');
+    const mediumBot = new Player('tmbot 1 (medium)', 'blue', false, 0, 'p-blue-med-fallback');
+    const game = Game.newInstance('g-med-fallback', [human, mediumBot], human, 's-med-fallback', {}, new SeededRandom(0.5));
+    const asked: Array<Color> = [];
+    const primary: IModel = {
+      description: 'primary model',
+      name: 'primary',
+      choose: (d) => {
+        asked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const driver = new BotDriver(primary, 0);
+
+    expect(driver.difficulties).deep.eq(['easy', 'hard']);
+    await driver.play(game);
+
+    expect(mediumBot.getWaitingFor()).is.undefined;
+    expect(asked).is.not.empty;
+    expect(asked.every((c) => c === 'blue')).is.true;
+  });
+
+  it('gates advisor mode to single-human tables (solo or human vs bots) and blocks multi-human tables', async () => {
+    const model = new ServiceModel('http://model', fakeService(0, []));
+    const driver = new BotDriver(model, 0);
+
+    const soloHuman = new Player('alice', 'red', false, 0, 'p-red-solo-adv');
+    const soloGame = Game.newInstance('g-solo-adv', [soloHuman], soloHuman, 's-solo-adv', {trainAi: true}, new SeededRandom(0.5));
+    expect(driver.advises(soloGame)).is.true;
+
+    const alice = new Player('alice', 'red', false, 0, 'p-red-multi-adv');
+    const bob = new Player('bob', 'green', false, 0, 'p-green-multi-adv');
+    const bot = new Player('tmbot 1', 'blue', false, 0, 'p-blue-multi-adv');
+    const multiGame = Game.newInstance('g-multi-adv', [alice, bob, bot], alice, 's-multi-adv', {trainAi: true}, new SeededRandom(0.5));
+    expect(driver.advises(multiGame)).is.false;
+    expect(await driver.suggest(alice)).is.undefined;
+  });
+
+  it('keeps advisor suggestions invariant to hidden opponent hands and unseen deck order', async () => {
+    const [game, human, opp] = testGame(2, {trainAi: true});
+    // Seat opponent as a bot so single-human advisor mode is active.
+    (opp as {name: string}).name = 'tmbot 1';
+    game.generation = 3;
+    game.phase = Phase.ACTION;
+    human.megaCredits = 30;
+    human.cardsInHand = [new Sponsors(), new Asteroid(), new Fish()];
+    opp.cardsInHand = [new EarthCatapult(), new LargeConvoy()];
+    human.takeAction();
+
+    const onnx = new OnnxModel(path.join('ml', 'models', 'v2-ppo-val'));
+    const observedBefore: Array<BotDecision> = [];
+    const spyBefore: IModel = {
+      description: 'spy-before',
+      name: 'spy-before',
+      choose: (d) => {
+        observedBefore.push(d);
+        return onnx.choose(d);
+      },
+    };
+    const first = await new BotDriver(spyBefore, 0).suggest(human);
+    expect(first).is.not.undefined;
+
+    // Mutate only hidden state (opponent hand contents & unseen project deck order), preserving hand size.
+    opp.cardsInHand = [new Asteroid(), new Sponsors()];
+    game.projectDeck.drawPile.reverse();
+
+    const observedAfter: Array<BotDecision> = [];
+    const spyAfter: IModel = {
+      description: 'spy-after',
+      name: 'spy-after',
+      choose: (d) => {
+        observedAfter.push(d);
+        return onnx.choose(d);
+      },
+    };
+    const second = await new BotDriver(spyAfter, 0).suggest(human);
+    expect(second).is.not.undefined;
+
+    expect(observedAfter.map((d) => d.observation)).deep.eq(observedBefore.map((d) => d.observation));
+    expect(second!.response).deep.eq(first!.response);
+    expect(second!.steps).deep.eq(first!.steps);
   });
 });

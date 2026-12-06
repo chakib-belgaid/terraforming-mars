@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
-import {BotDecision, IModel, OnnxModel, ServiceModel, modelFromEnvironment} from '@/server/bots/Model';
+import {BotDecision, IModel, OnnxModel, ServiceModel, modelFromEnvironment, tierModelsFromEnvironment} from '@/server/bots/Model';
 import {Game} from '@/server/Game';
 import {Player} from '@/server/Player';
 import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
@@ -51,6 +51,13 @@ describe('Model', () => {
     expect(modelFromEnvironment({TMBOT_MODEL: 'no/such/model', TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({TMBOT_URL: 'http://model'})).instanceOf(ServiceModel);
     expect(modelFromEnvironment({})).is.undefined;
+  });
+
+  it('loads optional tier models from TMBOT_MODEL_MEDIUM and TMBOT_MODEL_EASY', () => {
+    const tiers = tierModelsFromEnvironment({TMBOT_MODEL_MEDIUM: MODEL, TMBOT_MODEL_EASY: 'no/such/model'});
+    expect(tiers.medium).instanceOf(OnnxModel);
+    expect(tiers.easy).is.undefined;
+    expect(tierModelsFromEnvironment({})).deep.eq({});
   });
 
   it('names a model by its directory and model.onnx fingerprint', () => {

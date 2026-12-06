@@ -28,7 +28,7 @@ export class ApiTmbotAdvice extends Handler {
       throw RouteError.notFound('cannot find a game for that player');
     }
     if (!this.driver.advises(player.game)) {
-      throw RouteError.notFound('The bot advises only in Train AI games, on a server with a model.');
+      throw RouteError.notFound('The bot advises only in single-human Train AI games, on a server with a model.');
     }
     if (!this.isUser(player.user, ctx)) {
       throw RouteError.forbidden();
