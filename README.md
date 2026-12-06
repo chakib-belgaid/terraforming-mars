@@ -32,14 +32,16 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
   - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N`),
     trained across all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`,
     `Prelude`, `Prelude 2`, `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
-- **Opt-in local move recording (training image variant, no move suggestions):** This `areobot-train`
-  variant adds an explicit opt-in consent banner (`Share my moves` / `Don't share`) and a **Train AI**
-  start-screen entry to record consented human decisions locally into `/usr/src/app/db/human-decisions.jsonl`
-  for future model training. Nothing is recorded until a player clicks **Share my moves** (unless the host
-  sets `TMBOT_SHARE=on`), players can withdraw their contributor ID permanently at any time, and **no bot
-  move suggestions / advisor panel** are shown during play. For the strictly zero-recording play image, use
-  `chakibmed/areobot:v3-pilot-i6` (branch `areobot`). *(The inherited web client loads the `Ubuntu` font from
-  Google Fonts in `index.html`.)*
+- **Two Docker image variants from one Dockerfile ([ml/Dockerfile](ml/Dockerfile)):**
+  - **Play image (default, zero recording) — `chakibmed/areobot:v3-pilot-i6` / `:latest`:** Games stay in your
+    local Docker volume; `TMBOT_RECORD` is unset, so the server makes zero outbound calls, disables consent/recording
+    endpoints, hides `Train AI`, and never records human moves.
+  - **Training image (opt-in recording, no move suggestions) — `chakibmed/areobot:v3-pilot-i6-train` / `:train`:**
+    Sets `TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`, showing a **Train AI** start-screen entry and an
+    explicit opt-in consent banner (`Share my moves` / `Don't share`). Nothing is recorded until a player clicks
+    **Share my moves** (unless the host sets `TMBOT_SHARE=on`), contributor IDs can be withdrawn permanently at any
+    time, and **no bot move suggestions / advisor panel** are shown during play.
+  *(In both variants, the inherited web client loads the `Ubuntu` font from Google Fonts in `index.html`.)*
 - **Verified self-play baseline (human strength unmeasured):** On `1,532` finished of `1,536`
   scheduled (`4` abandoned) untouched 12-board ONNX-vs-ONNX games (`seeds 13,000,000+`),
   `v3-ppo-pilot-i6` outperformed `v2-ppo-full` by `+7.26 ± 1.13 pp` (SE) unweighted 8-cell mean win
@@ -50,7 +52,17 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
   `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`) were excluded from training — bots play
   them legally, but out-of-distribution.
 
-### Play & record moves with Docker (`areobot-train` tag)
+### Play against areobot with Docker
+
+Zero-recording play image (default):
+
+```bash
+docker run -d --name areobot -p 127.0.0.1:8080:8080 \
+  -v areobot-db:/usr/src/app/db \
+  chakibmed/areobot:v3-pilot-i6
+```
+
+Optional training image (explicit opt-in human move recording, no bot move suggestions):
 
 ```bash
 docker run -d --name areobot-train -p 127.0.0.1:8080:8080 \
@@ -58,17 +70,17 @@ docker run -d --name areobot-train -p 127.0.0.1:8080:8080 \
   chakibmed/areobot:v3-pilot-i6-train
 ```
 
-*(For the zero-recording play-only image, use `chakibmed/areobot:v3-pilot-i6`. If port `8080` is already
-in use, map another local port such as `-p 127.0.0.1:8081:8080` and open that matching port in your browser.)*
+*(If port `8080` is already in use, map another local port such as `-p 127.0.0.1:8081:8080` and open that
+matching port in your browser.)*
 
-Open `http://localhost:8080/` and click **Train AI** (or `http://localhost:8080/new-game`), pick **Easy /
-Medium / Hard**, click **+ Add bot** once for each bot seat (`areobot 1`, `areobot 2`, ...; **Remove bot**
-removes the last one), and start the game. Inside a game, each human player chooses in the consent banner
-whether to share their moves (**Share my moves** / **Don't share**); no bot move suggestions are displayed.
-Each bot plays strictly from its own hand and public board state (verified by hidden-information invariance
-tests). To hand an already-running seat to the bot, open `http://localhost:8080/api/tmbot?id=PLAYER_ID`
-(`&release=true` to take it back) — note that this endpoint is intended for local/solo convenience, not
-competitive multiplayer games.
+Open `http://localhost:8080/new-game` (or click **Train AI** on the `:v3-pilot-i6-train` image), pick
+**Easy / Medium / Hard**, click **+ Add bot** once for each bot seat (`areobot 1`, `areobot 2`, ...;
+**Remove bot** removes the last one), and start the game. On the training image, each human seat sees an
+opt-in consent banner (**Share my moves** / **Don't share**) with zero bot move suggestions. Each bot plays
+strictly from its own hand and public board state (verified by hidden-information invariance tests). To hand
+an already-running seat to the bot, open `http://localhost:8080/api/tmbot?id=PLAYER_ID` (`&release=true` to
+take it back) — note that this endpoint is intended for local/solo convenience, not competitive multiplayer
+games.
 
 ### Build from source (clean checkout)
 
@@ -77,7 +89,10 @@ Model weights and derived `cards.json` tables are distributed via GitHub Release
 
 ```bash
 ./ml/scripts/fetch_models.sh
-docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
+# Default zero-recording play image (--target play)
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
+# Training image with opt-in move recording (--target train)
+docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
 ```
 
 To run without Docker or explore the training pipeline, see [ml/README.md](ml/README.md) and

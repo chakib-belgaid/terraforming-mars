@@ -42,12 +42,12 @@ function errorText(err: unknown): string {
  * choice enumeration can be counted. A `result` line follows the last move of each game.
  *
  * Only players who share are recorded (see `Consent`), and each line carries their contributor
- * id. Lines are appended to `TMBOT_RECORD`, or db/human-decisions.jsonl when it is unset.
+ * id. Recording is inactive unless `TMBOT_RECORD` names a file path.
  * Recording never changes the game: its errors are logged, not thrown.
  */
 export class HumanRecorder {
   public static readonly INSTANCE = new HumanRecorder(
-    process.env.TMBOT_RECORD || path.join('db', 'human-decisions.jsonl'),
+    process.env.TMBOT_RECORD?.trim() || undefined,
     Consent.INSTANCE);
 
   private stream: fs.WriteStream | undefined;
@@ -57,14 +57,19 @@ export class HumanRecorder {
   private readonly ended = new Set<GameId>();
 
   /**
-   * @param file the file JSON lines are appended to
+   * @param file the file JSON lines are appended to, or undefined when recording is disabled
    * @param consent who shares, and under which contributor id
    */
-  constructor(private readonly file: string, private readonly consent: Consent) {}
+  constructor(private readonly file: string | undefined, private readonly consent: Consent) {}
 
-  /** True when `player`'s decisions are recorded: they share, and their browser gave its contributor id. */
+  /** True when this server is configured to record consented human moves. */
+  public get enabled(): boolean {
+    return this.file !== undefined && this.file.trim() !== '';
+  }
+
+  /** True when `player`'s decisions are recorded: recording is enabled, they share, and their browser gave its contributor id. */
   public records(player: IPlayer): boolean {
-    return this.consent.shares(player) && this.consent.contributor(player) !== undefined;
+    return this.enabled && this.consent.shares(player) && this.consent.contributor(player) !== undefined;
   }
 
   /**
@@ -165,7 +170,7 @@ export class HumanRecorder {
   }
 
   private write(lines: ReadonlyArray<string>): void {
-    if (lines.length === 0) {
+    if (lines.length === 0 || !this.enabled || this.file === undefined) {
       return;
     }
     if (this.stream === undefined) {

@@ -459,16 +459,23 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
-`ml/Dockerfile` on `areobot-train` builds the training image variant (`chakibmed/areobot:v3-pilot-i6-train`
-/ `:train`) with the game server, the released `areobot` models (`v3-ppo-pilot-i6` for Hard and `v2-ppo-val`
-for Medium; Easy uses the built-in heuristic), and opt-in human move recording (`TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`,
-without bot move suggestions). The game server runs the ONNX models itself, so the image has no Python:
+`ml/Dockerfile` builds two targets with the game server and the released `areobot` models
+(`v3-ppo-pilot-i6` for Hard and `v2-ppo-val` for Medium; Easy uses the built-in heuristic), without Python:
+
+- `play` (default): zero-recording image (`chakibmed/areobot:v3-pilot-i6` / `:latest`, `TMBOT_RECORD` unset)
+- `train`: adds opt-in human move recording (`chakibmed/areobot:v3-pilot-i6-train` / `:train`,
+  `TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`, without bot move suggestions)
 
 ```bash
 ./ml/scripts/fetch_models.sh
-docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
-docker run -d -p 127.0.0.1:8080:8080 -v areobot-train-db:/usr/src/app/db chakibmed/areobot:v3-pilot-i6-train
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
+docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
+docker run -d -p 127.0.0.1:8080:8080 -v areobot-db:/usr/src/app/db chakibmed/areobot:v3-pilot-i6
 ```
+
+GitHub Actions (`.github/workflows/areobot-docker.yml`) builds both targets on PRs to `areobot` and publishes
+multi-arch (`linux/amd64,linux/arm64`) tags on pushes to `areobot` or `areobot-*` tags using the
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets.
 
 `TMBOT_MODEL` names the model directory inside the container, e.g. a mounted
 `-v $PWD/ml/models/p345-1:/model -e TMBOT_MODEL=/model`. The directory needs a `model.onnx`
@@ -493,13 +500,13 @@ The model is strongest where it was trained. `mix-1` trained at two to five draf
 Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos in about half the
 games each, on all 12 boards.
 
-## Record people's games (`areobot-train`)
+## Record people's games (`--target train` / `TMBOT_RECORD`)
 
-To fine-tune on human decisions rather than self-play alone, the `areobot-train` variant records
-consented human decisions in the same JSONL format as the harness (`src/server/harness/Replay.ts` ->
-`decision`, `skip`, and `result` lines). Only players who opt in are recorded, each under their
-browser's random contributor ID (`c` + 24 hex digits). Lines append to `TMBOT_RECORD` (default
-`db/human-decisions.jsonl`; `/usr/src/app/db/human-decisions.jsonl` in `ml/Dockerfile`).
+To fine-tune on human decisions rather than self-play alone, setting `TMBOT_RECORD` (as in `--target train`,
+which sets `TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`) enables consented human decision recording
+in the same JSONL format as the harness (`src/server/harness/Replay.ts` -> `decision`, `skip`, and `result`
+lines). When `TMBOT_RECORD` is unset (`--target play`), recording, consent routes, and `Train AI` UI stay off.
+Only players who opt in are recorded, each under their browser's random contributor ID (`c` + 24 hex digits).
 
 - **Explicit opt-in consent:** Each human seat sees a consent banner (`Share my moves` / `Don't share`)
   on `PlayerHome` and `PlayerSetupView`. Nothing is recorded before clicking **Share my moves** unless

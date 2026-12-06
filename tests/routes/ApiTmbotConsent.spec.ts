@@ -2,6 +2,7 @@ import {expect} from 'chai';
 import {ApiTmbotConsent} from '@/server/routes/ApiTmbotConsent';
 import {BotDriver} from '@/server/bots/BotDriver';
 import {Consent} from '@/server/bots/Consent';
+import {HumanRecorder} from '@/server/bots/HumanRecorder';
 import {IModel} from '@/server/bots/Model';
 import {Game} from '@/server/Game';
 import {Player} from '@/server/Player';
@@ -31,7 +32,7 @@ describe('ApiTmbotConsent', () => {
     res = new MockResponse();
     scaffolding = new RouteTestScaffolding(req);
     consent = new Consent(false);
-    route = new ApiTmbotConsent(new BotDriver(firstChoice), consent);
+    route = new ApiTmbotConsent(new BotDriver(firstChoice), consent, new HumanRecorder('db/human-decisions.jsonl', consent));
     human = new Player('human', 'red', false, 0, 'p-red-consent');
     bot = new Player('areobot 1', 'blue', false, 0, 'p-blue-consent');
     await scaffolding.ctx.gameLoader.add(Game.newInstance('g-consent', [human, bot], human.id, 's-consent', {trainAi: true}, new SeededRandom(0.5)));
@@ -69,5 +70,20 @@ describe('ApiTmbotConsent', () => {
   it('refuses a malformed contributor id', async () => {
     await post({contributor: 'not an id', share: true});
     expect(res.statusCode).eq(statusCode.badRequest);
+  });
+
+  it('reports disabled on GET and 404 on POST when move recording is off', async () => {
+    const disabledRoute = new ApiTmbotConsent(new BotDriver(firstChoice), consent, new HumanRecorder(undefined, consent));
+    await scaffolding.get(disabledRoute, res);
+    expect(JSON.parse(res.content)).deep.eq({enabled: false, share: false, decided: false, defaultShare: false});
+
+    res = new MockResponse();
+    const sent = scaffolding.post(disabledRoute, res);
+    const emit = Promise.resolve().then(() => {
+      req.emitString(JSON.stringify({contributor: 'c0123456789abcdef0123', share: true}));
+      req.emitter.emit('end');
+    });
+    await Promise.all([emit, sent]);
+    expect(res.statusCode).eq(statusCode.notFound);
   });
 });

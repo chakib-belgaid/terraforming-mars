@@ -1,6 +1,7 @@
 import * as responses from '../server/responses';
 import {BotDriver} from '../bots/BotDriver';
 import {Consent} from '../bots/Consent';
+import {HumanRecorder} from '../bots/HumanRecorder';
 import {Handler} from './Handler';
 import {Context} from './IHandler';
 import {Request} from '../Request';
@@ -18,10 +19,11 @@ import {ConsentModel, isContributorId} from '@/common/models/ConsentModel';
 export class ApiTmbotConsent extends Handler {
   public static readonly INSTANCE = new ApiTmbotConsent();
 
-  /** @param driver, consent for testing */
+  /** @param driver, consent, recorder for testing */
   constructor(
     private readonly driver: BotDriver = BotDriver.INSTANCE,
-    private readonly consent: Consent = Consent.INSTANCE) {
+    private readonly consent: Consent = Consent.INSTANCE,
+    private readonly recorder: HumanRecorder = HumanRecorder.INSTANCE) {
     super();
   }
 
@@ -39,11 +41,12 @@ export class ApiTmbotConsent extends Handler {
   }
 
   private model(player: IPlayer): ConsentModel {
+    const active = this.driver.enabled && this.recorder.enabled && !this.driver.isBot(player);
     return {
-      enabled: this.driver.enabled && !this.driver.isBot(player),
-      share: this.consent.shares(player),
+      enabled: active,
+      share: active && this.consent.shares(player),
       decided: this.consent.decided(player),
-      defaultShare: this.consent.defaultShare,
+      defaultShare: active && this.consent.defaultShare,
     };
   }
 
@@ -52,6 +55,9 @@ export class ApiTmbotConsent extends Handler {
   }
 
   public override async post(req: Request, res: Response, ctx: Context): Promise<void> {
+    if (!this.driver.enabled || !this.recorder.enabled) {
+      throw RouteError.notFound('move recording is disabled on this server');
+    }
     const text = await readBody(req);
     const player = await this.player(ctx);
     let body: {contributor?: unknown, share?: unknown};

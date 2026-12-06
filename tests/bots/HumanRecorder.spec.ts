@@ -113,4 +113,14 @@ describe('HumanRecorder', () => {
     consent.update(other, 'cfedcba9876543210fedc', false);
     expect(await recorder.capture(other, {type: 'amount', amount: 1}), 'withdrawn').is.undefined;
   });
+
+  it('stays completely inactive when no record file is configured', async () => {
+    const disabled = new HumanRecorder(undefined, consent);
+    expect(disabled.enabled).is.false;
+    expect(disabled.records(player)).is.false;
+
+    const spaces = game.board.getAvailableSpacesOnLand(player).slice(0, 3);
+    player.setWaitingFor(new SelectSpace('Place', spaces));
+    expect(await disabled.capture(player, {type: 'space', spaceId: spaces[0].id})).is.undefined;
+  });
 });

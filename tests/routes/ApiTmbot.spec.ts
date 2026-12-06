@@ -1,6 +1,8 @@
 import {expect} from 'chai';
 import {ApiTmbot} from '@/server/routes/ApiTmbot';
 import {BotDriver} from '@/server/bots/BotDriver';
+import {Consent} from '@/server/bots/Consent';
+import {HumanRecorder} from '@/server/bots/HumanRecorder';
 import {ServiceModel} from '@/server/bots/Model';
 import {statusCode} from '@/common/http/statusCode';
 import {MockResponse} from './HttpMocks';
@@ -17,12 +19,26 @@ describe('ApiTmbot', () => {
 
   it('says the bot is on without a player id, with available difficulties', async () => {
     scaffolding.url = '/api/tmbot';
-    await scaffolding.get(new ApiTmbot(new BotDriver(new ServiceModel('http://model'))), res);
+    const disabled = new HumanRecorder(undefined, new Consent(false));
+    await scaffolding.get(new ApiTmbot(new BotDriver(new ServiceModel('http://model')), disabled), res);
     expect(res.statusCode).eq(statusCode.ok);
     expect(JSON.parse(res.content)).deep.eq({
       enabled: true,
       model: 'service http://model',
       difficulties: ['easy', 'hard'],
+    });
+  });
+
+  it('advertises recording when a record file is configured', async () => {
+    scaffolding.url = '/api/tmbot';
+    const enabled = new HumanRecorder('db/human-decisions.jsonl', new Consent(false));
+    await scaffolding.get(new ApiTmbot(new BotDriver(new ServiceModel('http://model')), enabled), res);
+    expect(res.statusCode).eq(statusCode.ok);
+    expect(JSON.parse(res.content)).deep.eq({
+      enabled: true,
+      model: 'service http://model',
+      difficulties: ['easy', 'hard'],
+      recording: true,
     });
   });
 
@@ -35,7 +51,8 @@ describe('ApiTmbot', () => {
       undefined,
       {medium: new ServiceModel('http://medium')},
     );
-    await scaffolding.get(new ApiTmbot(driver), res);
+    const disabled = new HumanRecorder(undefined, new Consent(false));
+    await scaffolding.get(new ApiTmbot(driver, disabled), res);
     expect(res.statusCode).eq(statusCode.ok);
     expect(JSON.parse(res.content)).deep.eq({
       enabled: true,

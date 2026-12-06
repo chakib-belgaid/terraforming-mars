@@ -31,10 +31,12 @@
                   <span v-i18n>Remove bot</span>
                 </button>
               </div>
-              <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
-              <label for="trainAi-checkbox" title="Tag this game as Train AI (opt-in move recording, no move suggestions shown)">
-                <span v-i18n>Train AI</span>
-              </label>
+              <template v-if="recordingAvailable">
+                <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
+                <label for="trainAi-checkbox" title="Tag this game as Train AI (opt-in move recording, no move suggestions shown)">
+                  <span v-i18n>Train AI</span>
+                </label>
+              </template>
             </template>
           </div>
 
@@ -622,6 +624,8 @@ type FormModel = {
   previousViewport: string;
   /** True when the server plays bot seats. */
   botsAvailable: boolean;
+  /** True when the server enables opt-in move recording (`TMBOT_RECORD`). */
+  recordingAvailable: boolean;
   /** Difficulty tiers advertised by the server. */
   botDifficulties: ReadonlyArray<BotDifficulty>;
   /** Difficulty used by the next "Add bot" click. */
@@ -638,6 +642,7 @@ export default defineComponent({
       uploading: false,
       previousViewport: '',
       botsAvailable: false,
+      recordingAvailable: false,
       botDifficulties: ['easy', DEFAULT_BOT_DIFFICULTY],
       botDifficulty: DEFAULT_BOT_DIFFICULTY,
     };
@@ -765,7 +770,7 @@ export default defineComponent({
         aresExtremeVariant: this.aresExtremeVariant,
         politicalAgendasExtension: this.politicalAgendasExtension,
         undoOption: this.undoOption,
-        trainAi: this.botsAvailable && this.trainAi,
+        trainAi: this.recordingAvailable && this.trainAi,
         showTimers: this.showTimers,
         fastModeOption: this.fastModeOption,
         removeNegativeGlobalEventsOption: this.removeNegativeGlobalEventsOption,
@@ -856,13 +861,14 @@ export default defineComponent({
         if (response.ok) {
           const status: BotStatusModel = await response.json();
           this.botsAvailable = status.enabled === true;
+          this.recordingAvailable = status.enabled === true && status.recording === true;
           if (Array.isArray(status.difficulties) && status.difficulties.length > 0) {
             this.botDifficulties = status.difficulties;
             if (!this.botDifficulties.includes(this.botDifficulty)) {
               this.botDifficulty = this.botDifficulties[this.botDifficulties.length - 1];
             }
           }
-          if (this.botsAvailable && this.trainAi && this.lastBotSeat === undefined) {
+          if (this.recordingAvailable && this.trainAi && this.lastBotSeat === undefined) {
             this.addBot();
           }
         }
