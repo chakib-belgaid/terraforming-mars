@@ -29,7 +29,7 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
 - **3 selectable bot difficulties** on `/new-game` under **Bots**:
   - **Easy** — built-in rule-based heuristic (`areobot N (easy)`)
   - **Medium** — earlier PPO neural checkpoint (`v2-ppo-val`, `5.3 MiB` ONNX, `areobot N (medium)`)
-  - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N`),
+  - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N (hard)`),
     trained across all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`,
     `Prelude`, `Prelude 2`, `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
 - **Two Docker image variants from one Dockerfile ([ml/Dockerfile](ml/Dockerfile)):**
@@ -74,13 +74,14 @@ docker run -d --name areobot-train -p 127.0.0.1:8080:8080 \
 matching port in your browser.)*
 
 Open `http://localhost:8080/new-game` (or click **Train AI** on the `:v3-pilot-i6-train` image), pick
-**Easy / Medium / Hard**, click **+ Add bot** once for each bot seat (`areobot 1`, `areobot 2`, ...;
+**Easy / Medium / Hard**, click **+ Add bot** once for each bot seat (`areobot 1 (hard)`, `areobot 2 (hard)`, ...;
 **Remove bot** removes the last one), and start the game. On the training image, each human seat sees an
 opt-in consent banner (**Share my moves** / **Don't share**) with zero bot move suggestions. Each bot plays
 strictly from its own hand and public board state (verified by hidden-information invariance tests). To hand
-an already-running seat to the bot, open `http://localhost:8080/api/tmbot?id=PLAYER_ID` (`&release=true` to
-take it back) — note that this endpoint is intended for local/solo convenience, not competitive multiplayer
-games.
+a seat in an already-running game to the bot, click **Add bot to game** on the start screen (or **Manage bots**
+on the `/game?id=g...` page), choose a difficulty, and paste either a `player?id=p...` seat link or a
+`game?id=g...` game link (you can also call `http://localhost:8080/api/tmbot?id=PLAYER_ID&difficulty=hard` or
+`&release=true` directly — intended for local/solo convenience, not competitive multiplayer games).
 
 ### Build from source (clean checkout)
 

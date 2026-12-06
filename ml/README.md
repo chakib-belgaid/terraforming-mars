@@ -420,21 +420,24 @@ Or serve the model from Python:
    ```
 
 3. Create a game at http://localhost:8090/new-game, with **+ Add bot** once for each bot (it seats
-   "areobot 1", "areobot 2", ... with optional `(easy)` / `(medium)` tier labels; **Remove bot**
-   takes the last one away) or by naming seats `areobot` (any name starting with "areobot" works).
+   `areobot 1 (hard)`, `areobot 2 (medium)`, `areobot 3 (easy)`, ... with explicit difficulty suffixes;
+   **Remove bot** takes the last one away) or by naming seats `areobot` (any name starting with
+   "areobot" works; unsuffixed `areobot` defaults to `hard`).
    Each bot seat plays itself and sees only what its seat may see: its own hand and the public
    board. The buttons show only when the server plays bots, which it says at `api/tmbot`
    (`{"enabled": true, "difficulties": [...]}`).
 
-To hand a seat of a game that already exists to the bot, use that seat's player link:
+To hand a seat of a game that already exists to the bot, click **Add bot to game** on the start
+screen (or **Manage bots** on `/game?id=g...`) and paste the `player?id=p...` or `game?id=g...` link,
+or use the CLI:
 
 ```bash
-cd ml && uv run python -m tmbot.seat "http://localhost:8080/player?id=p1234abcd"
+cd ml && uv run python -m tmbot.seat "http://localhost:8080/player?id=p1234abcd" --difficulty hard
 ```
 
-or open `http://localhost:8080/api/tmbot?id=p1234abcd` in a browser. Add `--release` (or
-`&release=true`) to give the seat back. Assignments are saved in `db/tmbot-seats.json`, so they
-survive restarts (in Docker, that file is in the `tm-db` volume).
+or open `http://localhost:8080/api/tmbot?id=p1234abcd&difficulty=hard` in a browser. Add `--release` (or
+`&release=true`) to give the seat back. Assignments and their difficulties are saved in
+`db/tmbot-seats.json`, so they survive restarts (in Docker, that file is in the `areobot-db` volume).
 
 `src/server/bots/BotDriver.ts` drives bot seats inside the game server: after a player's input,
 after game creation, and on the clients' regular polls (which also resumes bots after a

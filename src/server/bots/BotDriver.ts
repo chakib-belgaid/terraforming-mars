@@ -4,8 +4,9 @@ import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
 import {PlayerInput} from '@/server/PlayerInput';
 import {Phase} from '@/common/Phase';
-import {PlayerId} from '@/common/Types';
-import {BotDifficulty, botDifficulty, isBotName} from '@/common/bots/botNames';
+import {PlayerId, isPlayerId} from '@/common/Types';
+import {BotDifficulty, botDifficulty, isBotDifficulty, isBotName} from '@/common/bots/botNames';
+import {isObject} from '@/common/utils/utils';
 import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
@@ -51,8 +52,8 @@ export class BotDriver {
   private readonly fallback = new HeuristicPolicy();
   private step = 0;
   private lastModelError = 0;
-  /** Player ids of seats handed to the bot. */
-  private readonly seats: Set<PlayerId>;
+  /** Handed-over player seats mapped to an explicit difficulty override, or undefined when using name-derived difficulty. */
+  private readonly seats: Map<PlayerId, BotDifficulty | undefined>;
 
   constructor(
     private readonly model: IModel | undefined,
@@ -61,16 +62,30 @@ export class BotDriver {
     private readonly lookahead: LookaheadConfig | undefined = undefined,
     private readonly tierModels: ModelRegistry = {},
   ) {
-    this.seats = new Set(this.readSeats());
+    this.seats = new Map(this.readSeats());
   }
 
-  private readSeats(): Array<PlayerId> {
+  private readSeats(): Array<[PlayerId, BotDifficulty | undefined]> {
     if (this.seatsFile === undefined || !fs.existsSync(this.seatsFile)) {
       return [];
     }
     try {
-      const ids: unknown = JSON.parse(fs.readFileSync(this.seatsFile, 'utf8'));
-      return Array.isArray(ids) ? ids.filter((id): id is PlayerId => typeof id === 'string' && id.startsWith('p')) : [];
+      const parsed: unknown = JSON.parse(fs.readFileSync(this.seatsFile, 'utf8'));
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(isPlayerId)
+          .map((id): [PlayerId, undefined] => [id, undefined]);
+      }
+      if (isObject(parsed)) {
+        const entries: Array<[PlayerId, BotDifficulty | undefined]> = [];
+        for (const [id, tier] of Object.entries(parsed)) {
+          if (isPlayerId(id) && tier !== false) {
+            entries.push([id, isBotDifficulty(tier) ? tier : undefined]);
+          }
+        }
+        return entries;
+      }
+      return [];
     } catch (err) {
       console.warn(`tmbot: cannot read ${this.seatsFile}`, err);
       return [];
@@ -83,15 +98,22 @@ export class BotDriver {
     }
     try {
       fs.mkdirSync(path.dirname(this.seatsFile), {recursive: true});
-      fs.writeFileSync(this.seatsFile, JSON.stringify([...this.seats], undefined, 1));
+      const serialized: Record<string, BotDifficulty | true> = {};
+      for (const [id, tier] of this.seats) {
+        serialized[id] = tier ?? true;
+      }
+      const tmp = `${this.seatsFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(serialized, undefined, 1));
+      fs.renameSync(tmp, this.seatsFile);
     } catch (err) {
       console.warn(`tmbot: cannot write ${this.seatsFile}`, err);
     }
   }
 
-  /** Hands `player`'s seat to the bot, which starts playing it at once. */
-  public assign(player: IPlayer): void {
-    this.seats.add(player.id);
+  /** Hands `player`'s seat to the bot (with optional `difficulty` override) and starts playing it at once. */
+  public assign(player: IPlayer, difficulty?: BotDifficulty): void {
+    const tier = difficulty ?? this.seats.get(player.id);
+    this.seats.set(player.id, tier);
     this.writeSeats();
     this.wake(player.game);
   }
@@ -100,6 +122,19 @@ export class BotDriver {
   public release(player: IPlayer): void {
     this.seats.delete(player.id);
     this.writeSeats();
+  }
+
+  /** True when `release` returns `player`'s seat to human control. */
+  public canRelease(player: IPlayer): boolean {
+    return !isBotName(player.name) && this.seats.has(player.id);
+  }
+
+  /** Active difficulty tier for `player`, or undefined when `player` is not a bot seat. */
+  public difficultyOf(player: IPlayer): BotDifficulty | undefined {
+    if (!this.isBot(player)) {
+      return undefined;
+    }
+    return this.seats.get(player.id) ?? botDifficulty(player.name);
   }
 
   /** True when bot seats are played. */
@@ -206,7 +241,7 @@ export class BotDriver {
   ): Promise<number> {
     const decision = botDecision(game, player, this.step++, prompt, choices, pendingCards);
     const context: DecisionContext = {game, player, input, choices};
-    const difficulty = botDifficulty(player.name);
+    const difficulty = this.difficultyOf(player) ?? botDifficulty(player.name);
     if (difficulty === 'easy' && this.tierModels.easy === undefined) {
       return this.fallback.choose(decision, context);
     }

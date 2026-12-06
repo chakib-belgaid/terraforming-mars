@@ -311,7 +311,7 @@ describe('CreateGameForm', () => {
 
       const model = wrapper.vm as unknown as CreateGameModel;
       expect((wrapper.find('#trainAi-checkbox').element as HTMLInputElement).checked).is.true;
-      expect(model.players[1].name).eq('areobot 1');
+      expect(model.players[1].name).eq('areobot 1 (hard)');
       expect(wrapper.vm.newGameConfig.trainAi).is.true;
     } finally {
       global.fetch = originalFetch;
@@ -348,7 +348,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.addBot();
 
     expect(wrapper.vm.playersCount).eq(3);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1', 'areobot 2']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1 (hard)', 'areobot 2 (hard)']);
   });
 
   it('seats a bot in an unnamed seat before adding one', () => {
@@ -361,7 +361,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.addBot();
 
     expect(wrapper.vm.playersCount).eq(3);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'Bob', 'areobot 1']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'Bob', 'areobot 1 (hard)']);
   });
 
   it('adds no bot when all six seats are named', () => {
@@ -390,7 +390,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.removeBot();
 
     expect(wrapper.vm.playersCount).eq(2);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1 (hard)']);
 
     wrapper.vm.removeBot();
     wrapper.vm.removeBot();
@@ -415,7 +415,7 @@ describe('CreateGameForm', () => {
 
     wrapper.vm.addBot();
 
-    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['areobot 1', 'green']]);
+    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['areobot 1 (hard)', 'green']]);
   });
 
   it('seats bots with the selected difficulty tier from api/tmbot', async () => {
@@ -440,7 +440,7 @@ describe('CreateGameForm', () => {
         '',
         'areobot 1 (easy)',
         'areobot 2 (medium)',
-        'areobot 3',
+        'areobot 3 (hard)',
       ]);
     } finally {
       global.fetch = originalFetch;

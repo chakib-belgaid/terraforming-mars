@@ -53,22 +53,95 @@ describe('BotDriver', () => {
     expect(driver.isBot(human)).is.false;
   });
 
-  it('plays a seat assigned to it, and remembers the assignment', async () => {
+  it('plays a seat assigned to it, remembers difficulty, and supports legacy array files', async () => {
     const human = new Player('alice', 'red', false, 0, 'p-red-assign');
     const other = new Player('bob', 'green', false, 0, 'p-green-assign');
-    const game = Game.newInstance('g-assign', [human, other], human.id, 's-assign', {}, new SeededRandom(0.5));
+    const builtInBot = new Player('areobot 1 (hard)', 'blue', false, 0, 'p-blue-assign');
+    const game = Game.newInstance('g-assign', [human, other, builtInBot], human.id, 's-assign', {}, new SeededRandom(0.5));
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
-    const driver = new BotDriver(new ServiceModel('http://model', unreachable), 0, file);
+    const askedColors: Array<Color> = [];
+    const model: IModel = {
+      description: 'hard model',
+      name: 'hard',
+      choose: (d) => {
+        askedColors.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const driver = new BotDriver(model, 0, file);
 
-    driver.assign(other);
+    driver.assign(other, 'easy');
     await driver.play(game);
 
     expect(other.getWaitingFor()).is.undefined;
+    expect(builtInBot.getWaitingFor()).is.undefined;
     expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
-    expect(new BotDriver(new ServiceModel('http://model', unreachable), 0, file).isBot(other)).is.true;
+    expect(askedColors.every((c) => c === 'blue')).is.true;
+    expect(driver.canRelease(other)).is.true;
+    expect(driver.canRelease(builtInBot)).is.false;
+
+    const reloaded = new BotDriver(model, 0, file);
+    expect(reloaded.isBot(other)).is.true;
+    expect(reloaded.difficultyOf(other)).eq('easy');
 
     driver.release(other);
-    expect(new BotDriver(new ServiceModel('http://model', unreachable), 0, file).isBot(other)).is.false;
+    expect(new BotDriver(model, 0, file).isBot(other)).is.false;
+    expect(driver.difficultyOf(other)).is.undefined;
+
+    fs.writeFileSync(file, JSON.stringify([other.id]));
+    const legacy = new BotDriver(model, 0, file);
+    expect(legacy.isBot(other)).is.true;
+    expect(legacy.difficultyOf(other)).eq('hard');
+  });
+
+  it('preserves name-derived difficulty for legacy array and unoverridden seats across saves until overridden', async () => {
+    const human = new Player('alice', 'red', false, 0, 'p-red-legacy');
+    const humanAssigned = new Player('bob', 'green', false, 0, 'p-green-legacy');
+    const easyNamed = new Player('areobot 1 (easy)', 'blue', false, 0, 'p-blue-legacy');
+    const mediumNamed = new Player('areobot 2 (medium)', 'yellow', false, 0, 'p-yellow-legacy');
+    const game = Game.newInstance('g-legacy', [human, humanAssigned, easyNamed, mediumNamed], human.id, 's-legacy', {}, new SeededRandom(0.5));
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
+    fs.writeFileSync(file, JSON.stringify([humanAssigned.id, easyNamed.id, mediumNamed.id]));
+
+    const hardAsked: Array<Color> = [];
+    const mediumAsked: Array<Color> = [];
+    const hardModel: IModel = {
+      description: 'hard model',
+      name: 'hard',
+      choose: (d) => {
+        hardAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const mediumModel: IModel = {
+      description: 'medium model',
+      name: 'medium',
+      choose: (d) => {
+        mediumAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+
+    const driver = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(driver.difficultyOf(easyNamed)).eq('easy');
+    expect(driver.difficultyOf(mediumNamed)).eq('medium');
+    expect(driver.difficultyOf(humanAssigned)).eq('hard');
+
+    await driver.play(game);
+    expect(hardAsked.every((c) => c === 'green')).is.true;
+    expect(mediumAsked.every((c) => c === 'yellow')).is.true;
+
+    // Trigger writeSeats() via an unoverridden assign and verify reload keeps name-derived tiers.
+    driver.assign(easyNamed);
+    const reloaded = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(reloaded.difficultyOf(easyNamed)).eq('easy');
+    expect(reloaded.difficultyOf(mediumNamed)).eq('medium');
+    expect(reloaded.difficultyOf(humanAssigned)).eq('hard');
+
+    // Explicit tier override now wins and persists.
+    reloaded.assign(easyNamed, 'hard');
+    const overridden = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(overridden.difficultyOf(easyNamed)).eq('hard');
   });
 
   it('does nothing without a model service', async () => {
