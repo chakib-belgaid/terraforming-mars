@@ -9,5 +9,5 @@
 !src
 !assets
 !scripts
-!ml/models/v2-ppo-val/model.onnx
-!ml/models/v2-ppo-val/cards.json
+!ml/models/v3-ppo-pilot-i6/model.onnx
+!ml/models/v3-ppo-pilot-i6/cards.json

@@ -1,11 +1,11 @@
 # The game server with tmbot playing the seats named "tmbot...", in one image, without Python.
 #
-# Build from the repository root (the model is copied from ml/models/v2-ppo-val):
+# Build from the repository root (the model is copied from ml/models/v3-ppo-pilot-i6):
 #   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t tmbot .
 # SOURCE_VERSION is the version the interface shows: the build context has no .git to read it from.
 # To ship another model, set MODEL and let ml/Dockerfile.dockerignore through its files.
 ARG NODE_VERSION=26-trixie-slim
-ARG MODEL=v2-ppo-val
+ARG MODEL=v3-ppo-pilot-i6
 
 # The server and web client compile to JavaScript, the same on every platform.
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS builder
