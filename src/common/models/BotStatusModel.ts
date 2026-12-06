@@ -2,7 +2,7 @@ import {BotDifficulty} from '@/common/bots/botNames';
 
 /** Whether this server plays bot seats, as `api/tmbot` answers without a player id. */
 export type BotStatusModel = {
-  /** True when a model plays the seats named "tmbot...". */
+  /** True when a model plays the seats named "areobot...". */
   enabled: boolean;
   /** Which model plays them, e.g. `v2-ppo-val@3f2a1b9`, when one does. */
   model?: string;

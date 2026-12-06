@@ -1,0 +1,78 @@
+name: "areobot Playtest / Blunder Report"
+description: "Log a game result against areobot (Easy / Medium / Hard) or report a strategic blunder."
+title: "[Playtest] "
+labels: ["areobot", "playtest"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for playtesting **areobot**! Please file all bot results and bugs here (not on the upstream `terraforming-mars/terraforming-mars` repo).
+        **Privacy note:** Do not paste private player seat URLs (`?id=p...`) or raw SQLite DB files.
+
+  - type: input
+    id: version
+    attributes:
+      label: "Version & model (top-right debug tag)"
+      description: "Copy the version + model string from the top-right corner of the page (e.g. `version abc1234 · model v3-ppo-pilot-i6@f954b93`)."
+      placeholder: "version ... · model v3-ppo-pilot-i6@f954b93"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: difficulty
+    attributes:
+      label: "Bot difficulty tier(s)"
+      multiple: true
+      options:
+        - "Easy (heuristic)"
+        - "Medium (v2-ppo-val)"
+        - "Hard (v3-ppo-pilot-i6)"
+    validations:
+      required: true
+
+  - type: input
+    id: setup
+    attributes:
+      label: "Game setup"
+      description: "Player count, board, draft/no-draft, and expansions."
+      placeholder: "2p (1 human + 1 Hard), Tharsis, draft on, Corpera + Prelude + Prelude 2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: "Game status & outcome"
+      options:
+        - "Completed — Human won"
+        - "Completed — Bot won"
+        - "Completed — Tie"
+        - "Abandoned / did not finish"
+        - "Bug / crash / install friction only"
+    validations:
+      required: true
+
+  - type: input
+    id: margin
+    attributes:
+      label: "Final VP scores (if completed)"
+      placeholder: "Human 92 VP vs areobot 1 (Hard) 81 VP"
+
+  - type: dropdown
+    id: skill
+    attributes:
+      label: "Your Terraforming Mars experience (optional)"
+      options:
+        - "New (< 10 games)"
+        - "Casual (10–50 games)"
+        - "Experienced (50–200 games)"
+        - "Competitive / High-Elo (200+ games or BGA Arena)"
+
+  - type: textarea
+    id: blunders
+    attributes:
+      label: "Biggest strategic blunders or bugs observed"
+      description: "Include generation, board/cards involved, what areobot did, and what a strong human would do instead."
+      placeholder: "Gen 5: Hard funded Banker while trailing by 8 MC production..."
+    validations:
+      required: true

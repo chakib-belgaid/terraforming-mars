@@ -43,8 +43,6 @@ export type NewGameConfig = {
 
   // Configuration
   undoOption: boolean;
-  /** True for a Train AI game: the bot suggests each person's moves, and their decisions are recorded. */
-  trainAi?: boolean;
   showTimers: boolean;
   fastModeOption: boolean;
   showVP: ShowVP;

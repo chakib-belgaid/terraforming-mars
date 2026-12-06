@@ -10,10 +10,8 @@ import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
 import {DecisionContext} from '@/server/harness/Policy';
-import {Consent} from './Consent';
-import {HumanRecorder} from './HumanRecorder';
 import {LookaheadConfig, chooseWithLookahead, lookaheadFromEnvironment} from './Lookahead';
-import {BotDecision, IModel, ModelRegistry, Suggestion, SuggestionStep, botDecision, modelFromEnvironment, tierModelsFromEnvironment} from './Model';
+import {BotDecision, IModel, ModelRegistry, botDecision, modelFromEnvironment, tierModelsFromEnvironment} from './Model';
 
 /** The most moves one wake plays, as a guard against a bot that never stops. */
 const MAX_MOVES_PER_WAKE = 2000;
@@ -29,7 +27,7 @@ function requiredInput(player: IPlayer): PlayerInput | undefined {
 }
 
 /**
- * Plays bot seats with a trained model: seats whose player name starts with "tmbot", and seats
+ * Plays bot seats with a trained model: seats whose player name starts with "areobot", and seats
  * handed to the bot with `assign` (the `api/tmbot` route).
  *
  * Active only when the environment names a model (see `modelFromEnvironment`): `TMBOT_MODEL`, a
@@ -38,17 +36,12 @@ function requiredInput(player: IPlayer): PlayerInput | undefined {
  * bot seat never blocks the game. Routes call `wake` with the live game after anything that may
  * hand a bot a decision. Assigned seats are kept in `TMBOT_SEATS_FILE`
  * (default db/tmbot-seats.json), so they survive restarts.
- *
- * In Train AI games, the bot also suggests answers to people's inputs (see `suggest`). For people
- * who share their moves (see `Consent`), it works out its answer in the background, unseen, so
- * their recorded decisions say what it would have picked.
  */
 export class BotDriver {
   public static readonly INSTANCE = new BotDriver(
     modelFromEnvironment(),
     Number(process.env.TMBOT_DELAY_MS ?? 0),
     process.env.TMBOT_SEATS_FILE ?? path.join('db', 'tmbot-seats.json'),
-    Consent.INSTANCE,
     lookaheadFromEnvironment(),
     tierModelsFromEnvironment());
 
@@ -59,16 +52,11 @@ export class BotDriver {
   private lastModelError = 0;
   /** Player ids of seats handed to the bot. */
   private readonly seats: Set<PlayerId>;
-  /** The last suggestion made to each player. */
-  private readonly suggestions = new Map<PlayerId, Suggestion>();
-  /** Requests, as "player id:request id", the bot is working out an unseen suggestion for. */
-  private readonly shadowing = new Set<string>();
 
   constructor(
     private readonly model: IModel | undefined,
     private readonly delayMs: number = 0,
     private readonly seatsFile: string | undefined = undefined,
-    private readonly consent: Consent = new Consent(false),
     private readonly lookahead: LookaheadConfig | undefined = undefined,
     private readonly tierModels: ModelRegistry = {},
   ) {
@@ -107,7 +95,7 @@ export class BotDriver {
     this.wake(player.game);
   }
 
-  /** Gives `player`'s seat back to a person. Seats named "tmbot..." stay with the bot. */
+  /** Gives `player`'s seat back to a person. Seats named "areobot..." stay with the bot. */
   public release(player: IPlayer): void {
     this.seats.delete(player.id);
     this.writeSeats();
@@ -136,95 +124,14 @@ export class BotDriver {
     return tiers;
   }
 
-  /**
-   * True when the bot suggests answers to the person playing `game`: a single-human Train AI
-   * game, with a model. Multi-human tables are excluded so advisor mode cannot assist against
-   * other human players.
-   */
-  public advises(game: IGame): boolean {
-    if (!this.enabled || game.gameOptions.trainAi !== true) {
-      return false;
-    }
-    const humans = game.players.filter((player) => !this.isBot(player)).length;
-    return humans <= 1;
-  }
-
-  /** True when the bot works out, unseen, what it would answer for `player`: a person who shares their moves. */
-  public shadows(player: IPlayer): boolean {
-    return this.enabled && !this.isBot(player) && this.consent.shares(player);
-  }
-
-  /**
-   * Suggests an answer to the input `player` is waiting for, as the bot would answer it.
-   *
-   * Leaves the game as it is. Undefined when the bot neither advises in this game nor shadows the
-   * player, the player has nothing to answer or the input is optional, or the player's request
-   * changed while the bot was thinking.
-   */
-  public async suggest(player: IPlayer): Promise<Suggestion | undefined> {
-    const input = player.getWaitingFor();
-    const requestId = player.requestId;
-    if (!(this.advises(player.game) || this.shadows(player)) || input === undefined || input.optional || requestId === undefined) {
-      return undefined;
-    }
-    const known = this.suggestionFor(player);
-    if (known !== undefined) {
-      return known;
-    }
-    const steps: Array<SuggestionStep> = [];
-    resetTableauCardState(player);
-    const response = await decide(input, player, async (prompt, choices, part, pendingCards) => {
-      const choice = await this.ask(player.game, player, prompt, choices, part, pendingCards, true);
-      steps.push({prompt, choices: choices.map((c) => c.label), choice});
-      return choice;
-    });
-    resetTableauCardState(player);
-    if (player.requestId !== requestId) {
-      return undefined;
-    }
-    const suggestion: Suggestion = {requestId, response, steps};
-    this.suggestions.set(player.id, suggestion);
-    return suggestion;
-  }
-
-  /** The suggestion made for the request `player` is answering now, if any. */
-  public suggestionFor(player: IPlayer): Suggestion | undefined {
-    const suggestion = this.suggestions.get(player.id);
-    return suggestion?.requestId === player.requestId ? suggestion : undefined;
-  }
-
   /** True when `player`'s seat belongs to the bot. */
   public isBot(player: IPlayer): boolean {
     return isBotName(player.name) || this.seats.has(player.id);
   }
 
-  /**
-   * Starts working out, unseen, the answer for each shadowed person in `game` who has one to give.
-   *
-   * Returns at once. Exposed for tests, which may await the returned promise.
-   */
-  public shadow(game: IGame): Promise<unknown> {
-    const work = game.players.flatMap((player) => {
-      const key = `${player.id}:${player.requestId}`;
-      if (!this.shadows(player) || requiredInput(player) === undefined ||
-        this.suggestionFor(player) !== undefined || this.shadowing.has(key)) {
-        return [];
-      }
-      this.shadowing.add(key);
-      return [this.suggest(player)
-        .catch((err) => console.warn(`tmbot: cannot shadow a move in ${game.id}: ${err instanceof Error ? err.message : err}`))
-        .finally(() => this.shadowing.delete(key))];
-    });
-    return Promise.all(work);
-  }
-
   /** Starts playing every bot seat in `game` that has a decision to make, and returns at once. */
   public wake(game: IGame): void {
-    if (!this.enabled) {
-      return;
-    }
-    if (!game.players.some((p) => this.isBot(p))) {
-      void this.shadow(game);
+    if (!this.enabled || !game.players.some((p) => this.isBot(p))) {
       return;
     }
     if (this.running.has(game.id)) {
@@ -234,10 +141,7 @@ export class BotDriver {
     this.running.add(game.id);
     this.play(game)
       .catch((err) => console.error(`tmbot: stopped playing ${game.id}`, err))
-      .finally(() => {
-        this.running.delete(game.id);
-        void this.shadow(game);
-      });
+      .finally(() => this.running.delete(game.id));
   }
 
   /** Plays bot seats in `game` until none has a decision to make. Exposed for tests. */
@@ -245,8 +149,6 @@ export class BotDriver {
     for (let moves = 0; moves < MAX_MOVES_PER_WAKE; moves++) {
       this.again.delete(game.id);
       if (game.phase === Phase.END) {
-        // A bot's move may end the game, after the last move a person made.
-        HumanRecorder.INSTANCE.maybeRecordResult(game);
         return;
       }
       // Optional inputs, such as the draft repick offered while others draft, are not turns:
@@ -298,11 +200,10 @@ export class BotDriver {
     choices: ReadonlyArray<Choice>,
     input: PlayerInput,
     pendingCards?: ReadonlyArray<string>,
-    usePrimaryModel: boolean = false,
   ): Promise<number> {
     const decision = botDecision(game, player, this.step++, prompt, choices, pendingCards);
     const context: DecisionContext = {game, player, input, choices};
-    const difficulty = usePrimaryModel ? 'hard' : botDifficulty(player.name);
+    const difficulty = botDifficulty(player.name);
     if (difficulty === 'easy' && this.tierModels.easy === undefined) {
       return this.fallback.choose(decision, context);
     }

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {BotDriver} from '@/server/bots/BotDriver';
 import {DEFAULT_LOOKAHEAD, chooseWithLookahead, lookaheadFromEnvironment} from '@/server/bots/Lookahead';
-import {BotDecision, IModel, ModelScore, OnnxModel, ServiceModel} from '@/server/bots/Model';
+import {BotDecision, IModel, ModelScore, OnnxModel, ServiceModel, botDecision} from '@/server/bots/Model';
 import {expand} from '@/server/harness/Choices';
 import {observe} from '@/server/harness/Observation';
 import {Color} from '@/common/Color';
@@ -24,11 +24,10 @@ import {SeededRandom} from '@/common/utils/Random';
 import {GameLoader} from '@/server/database/GameLoader';
 import {testGame} from '../TestGame';
 import {GameOptions} from '@/server/game/GameOptions';
-import {Consent} from '@/server/bots/Consent';
 
 function newGame(options: Partial<GameOptions> = {}): [IGame, Player, Player] {
   const human = new Player('human', 'red', false, 0, 'p-red-bot-test');
-  const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-bot-test');
+  const bot = new Player('areobot', 'blue', false, 0, 'p-blue-bot-test');
   const game = Game.newInstance('g-bot-test', [human, bot], human.id, 's-bot-test', options, new SeededRandom(0.25));
   return [game, human, bot];
 }
@@ -100,8 +99,8 @@ describe('BotDriver', () => {
 
   it('plays each bot seat from that seat alone', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-two-bots');
-    const first = new Player('tmbot 1', 'blue', false, 0, 'p-blue-two-bots');
-    const second = new Player('tmbot 2', 'green', false, 0, 'p-green-two-bots');
+    const first = new Player('areobot 1', 'blue', false, 0, 'p-blue-two-bots');
+    const second = new Player('areobot 2', 'green', false, 0, 'p-green-two-bots');
     const game = Game.newInstance('g-two-bots', [human, first, second], human.id, 's-two-bots', {}, new SeededRandom(0.5));
     const offered = new Map<Color, Array<string>>();
     const model: IModel = {
@@ -141,7 +140,7 @@ describe('BotDriver', () => {
 
   it('drafts once and leaves the optional repick alone while others draft', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-draft');
-    const bot = new Player('tmbot', 'blue', false, 0, 'p-blue-draft');
+    const bot = new Player('areobot', 'blue', false, 0, 'p-blue-draft');
     const game = Game.newInstance('g-draft', [human, bot], human.id, 's-draft', {initialDraftVariant: true}, new SeededRandom(0.75));
     const asked: Array<unknown> = [];
 
@@ -150,44 +149,6 @@ describe('BotDriver', () => {
     expect(asked).has.length(1);
     expect(bot.getWaitingFor()?.optional).is.true;
     expect(human.needsToDraft).is.true;
-  });
-
-  it('suggests an answer to a person in a Train AI game, without changing the game', async () => {
-    const [, human] = newGame({trainAi: true});
-    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
-    const input = human.getWaitingFor();
-
-    const suggestion = await driver.suggest(human);
-
-    expect(human.getWaitingFor()).eq(input);
-    expect(suggestion?.requestId).eq(human.requestId);
-    expect(suggestion?.steps[0].prompt).eq('Select corporation');
-    expect(driver.suggestionFor(human)).eq(suggestion);
-    human.process(suggestion!.response);
-    expect(human.pickedCorporationCard?.name).eq(human.dealtCorporationCards[0].name);
-    expect(driver.suggestionFor(human)).is.undefined;
-  });
-
-  it('suggests nothing outside Train AI games', async () => {
-    const [game, human] = newGame();
-    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0);
-
-    expect(driver.advises(game)).is.false;
-    expect(await driver.suggest(human)).is.undefined;
-  });
-
-  it('works out, unseen, what it would answer for a person who shares', async () => {
-    const [game, human] = newGame();
-    const consent = new Consent(false);
-    const driver = new BotDriver(new ServiceModel('http://model', fakeService(0, [])), 0, undefined, consent);
-    await driver.shadow(game);
-    expect(driver.suggestionFor(human), 'not sharing').is.undefined;
-
-    consent.update(human, 'c0123456789abcdef0123', true);
-    await driver.shadow(game);
-
-    expect(driver.suggestionFor(human)?.requestId).eq(human.requestId);
-    expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
   });
 
   it('ignores answers outside the choices', async () => {
@@ -707,9 +668,9 @@ describe('BotDriver', () => {
 
   it('routes bot seats by difficulty tier: easy heuristic, medium tier model, hard primary model', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-tiers');
-    const easyBot = new Player('tmbot 1 (easy)', 'blue', false, 0, 'p-blue-tiers');
-    const mediumBot = new Player('tmbot 2 (medium)', 'green', false, 0, 'p-green-tiers');
-    const hardBot = new Player('tmbot 3', 'yellow', false, 0, 'p-yellow-tiers');
+    const easyBot = new Player('areobot 1 (easy)', 'blue', false, 0, 'p-blue-tiers');
+    const mediumBot = new Player('areobot 2 (medium)', 'green', false, 0, 'p-green-tiers');
+    const hardBot = new Player('areobot 3', 'yellow', false, 0, 'p-yellow-tiers');
     const game = Game.newInstance('g-tiers', [human, easyBot, mediumBot, hardBot], human.id, 's-tiers', {}, new SeededRandom(0.5));
     const hardAsked: Array<Color> = [];
     const mediumAsked: Array<Color> = [];
@@ -729,7 +690,7 @@ describe('BotDriver', () => {
         return Promise.resolve(0);
       },
     };
-    const driver = new BotDriver(hardModel, 0, undefined, new Consent(false), undefined, {medium: mediumModel});
+    const driver = new BotDriver(hardModel, 0, undefined, undefined, {medium: mediumModel});
 
     expect(driver.difficulties).deep.eq(['easy', 'medium', 'hard']);
     await driver.play(game);
@@ -745,7 +706,7 @@ describe('BotDriver', () => {
 
   it('falls back to the primary model when a medium seat runs without a medium tier model', async () => {
     const human = new Player('human', 'red', false, 0, 'p-red-med-fallback');
-    const mediumBot = new Player('tmbot 1 (medium)', 'blue', false, 0, 'p-blue-med-fallback');
+    const mediumBot = new Player('areobot 1 (medium)', 'blue', false, 0, 'p-blue-med-fallback');
     const game = Game.newInstance('g-med-fallback', [human, mediumBot], human.id, 's-med-fallback', {}, new SeededRandom(0.5));
     const asked: Array<Color> = [];
     const primary: IModel = {
@@ -766,64 +727,29 @@ describe('BotDriver', () => {
     expect(asked.every((c) => c === 'blue')).is.true;
   });
 
-  it('gates advisor mode to single-human tables (solo or human vs bots) and blocks multi-human tables', async () => {
-    const model = new ServiceModel('http://model', fakeService(0, []));
-    const driver = new BotDriver(model, 0);
-
-    const soloHuman = new Player('alice', 'red', false, 0, 'p-red-solo-adv');
-    const soloGame = Game.newInstance('g-solo-adv', [soloHuman], soloHuman.id, 's-solo-adv', {trainAi: true}, new SeededRandom(0.5));
-    expect(driver.advises(soloGame)).is.true;
-
-    const alice = new Player('alice', 'red', false, 0, 'p-red-multi-adv');
-    const bob = new Player('bob', 'green', false, 0, 'p-green-multi-adv');
-    const bot = new Player('tmbot 1', 'blue', false, 0, 'p-blue-multi-adv');
-    const multiGame = Game.newInstance('g-multi-adv', [alice, bob, bot], alice.id, 's-multi-adv', {trainAi: true}, new SeededRandom(0.5));
-    expect(driver.advises(multiGame)).is.false;
-    expect(await driver.suggest(alice)).is.undefined;
-  });
-
-  it('keeps advisor suggestions invariant to hidden opponent hands and unseen deck order', async () => {
-    const [game, human, opp] = testGame(2, {trainAi: true});
-    // Seat opponent as a bot so single-human advisor mode is active.
-    (opp as {name: string}).name = 'tmbot 1';
+  it('keeps bot decisions invariant to hidden opponent hands and unseen deck order', async () => {
+    const [game, bot, opp] = testGame(2);
     game.generation = 3;
     game.phase = Phase.ACTION;
-    human.megaCredits = 30;
-    human.cardsInHand = [new Sponsors(), new Asteroid(), new Fish()];
+    bot.megaCredits = 30;
+    bot.cardsInHand = [new Sponsors(), new Asteroid(), new Fish()];
     opp.cardsInHand = [new EarthCatapult(), new LargeConvoy()];
-    human.takeAction();
+    bot.takeAction();
+    const input = bot.getWaitingFor()!;
+    const choices = expand(input, bot);
 
     const onnx = new OnnxModel(path.join('ml', 'models', 'v2-ppo-val'));
-    const observedBefore: Array<BotDecision> = [];
-    const spyBefore: IModel = {
-      description: 'spy-before',
-      name: 'spy-before',
-      choose: (d) => {
-        observedBefore.push(d);
-        return onnx.choose(d);
-      },
-    };
-    const first = await new BotDriver(spyBefore, 0).suggest(human);
-    expect(first).is.not.undefined;
+    const before = botDecision(game, bot, 0, 'Take your first action', choices);
+    const first = await onnx.choose(before);
 
     // Mutate only hidden state (opponent hand contents & unseen project deck order), preserving hand size.
     opp.cardsInHand = [new Asteroid(), new Sponsors()];
     game.projectDeck.drawPile.reverse();
 
-    const observedAfter: Array<BotDecision> = [];
-    const spyAfter: IModel = {
-      description: 'spy-after',
-      name: 'spy-after',
-      choose: (d) => {
-        observedAfter.push(d);
-        return onnx.choose(d);
-      },
-    };
-    const second = await new BotDriver(spyAfter, 0).suggest(human);
-    expect(second).is.not.undefined;
+    const after = botDecision(game, bot, 0, 'Take your first action', choices);
+    const second = await onnx.choose(after);
 
-    expect(observedAfter.map((d) => d.observation)).deep.eq(observedBefore.map((d) => d.observation));
-    expect(second!.response).deep.eq(first!.response);
-    expect(second!.steps).deep.eq(first!.steps);
+    expect(after.observation).deep.eq(before.observation);
+    expect(second).eq(first);
   });
 });

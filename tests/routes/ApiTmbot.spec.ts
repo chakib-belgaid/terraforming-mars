@@ -33,7 +33,6 @@ describe('ApiTmbot', () => {
       0,
       undefined,
       undefined,
-      undefined,
       {medium: new ServiceModel('http://medium')},
     );
     await scaffolding.get(new ApiTmbot(driver), res);

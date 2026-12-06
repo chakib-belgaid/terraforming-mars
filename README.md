@@ -17,37 +17,65 @@
   <img src="https://raw.githubusercontent.com/bafolts/terraforming-mars/main/assets/expansion_icons/expansion_icon_escapeVelocity.png">
 </div>
 
-## This fork: tmbot, an AI player
+## This fork: areobot, a local RL opponent
 
-This fork adds tmbot, a small policy network trained by self-play that plays any seat named
-"tmbot...". Its model, `mix-1`, trained on all 12 boards at two to five drafted players with
-Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos each in about
-half the games. Against the built-in heuristic bot it wins 68% of two-player games across the
-boards with Corporate Era, Prelude and Prelude 2, and 58% with the other four mixed in;
-[ml/README.md](ml/README.md) has the training and every measurement.
+This fork adds **areobot**, a self-contained reinforcement-learning bot that plays any seat named
+`areobot...` directly inside the Node.js game server (zero Python, zero GPU, zero external APIs).
 
-### Play against it with Docker
+*Note: **areobot** is an independent open-source fork — not affiliated with `tfmbot.com`,
+FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
+
+### What's included
+- **3 selectable bot difficulties** on `/new-game` under **Bots**:
+  - **Easy** — built-in rule-based heuristic (`areobot N (easy)`)
+  - **Medium** — earlier PPO neural checkpoint (`v2-ppo-val`, `5.3 MiB` ONNX, `areobot N (medium)`)
+  - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N`),
+    trained across all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`,
+    `Prelude`, `Prelude 2`, `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
+- **100% local, zero recording:** Games stay in your local Docker volume; the container does not
+  record human moves, send telemetry, or call external services.
+- **Verified self-play baseline (human strength unmeasured):** On `1,532` finished untouched
+  12-board ONNX-vs-ONNX games (`seeds 13,000,000+`), `v3-ppo-pilot-i6` outperformed `v2-ppo-full`
+  by `+7.26% ± 1.13%` unweighted 8-cell mean win rate above `1/N` seat parity (`+11.48% ± 1.62%`
+  no-draft, `+3.03% ± 1.58%` draft), running at `2.77 ms/decision` mean in standalone Node.js
+  `onnxruntime-web` WASM on Apple Silicon M5 (containerized Intel/Windows latency not yet measured).
+  Fan expansions (`Moon`, `Pathfinders`, `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`)
+  were excluded from training — bots play them legally, but out-of-distribution.
+
+### Play against areobot with Docker
 
 ```bash
-docker run -d --name tmbot -p 127.0.0.1:8080:8080 -v tmbot-db:/usr/src/app/db chakibmed/tmbot
+docker run -d --name areobot -p 127.0.0.1:8080:8080 \
+  -v areobot-db:/usr/src/app/db \
+  chakibmed/areobot:v3-pilot-i6
 ```
 
-Open http://localhost:8080/new-game, click **Add bot** once for each bot you want (it seats
-"tmbot 1", "tmbot 2", ...; any seat named "tmbot..." works too; **Remove bot** takes the last one
-away) and create the game: each bot seat plays itself, from its own hand and the public board. To
-hand a seat of a game already running to the bot, open `http://localhost:8080/api/tmbot?id=PLAYER_ID`
-with the id from that seat's player link; add `&release=true` to take it back.
+*(If port `8080` is already in use, map another local port such as `-p 127.0.0.1:8081:8080`.)*
 
-The image holds the game server and the model, which the server runs itself (no Python), on the
-CPU of Intel and ARM machines, Apple Silicon included. Games are kept in the `tmbot-db` volume.
-Drop `127.0.0.1:` to let other machines on your network join. To build the image from this
-repository:
+Open `http://localhost:8080/new-game`, pick **Easy / Medium / Hard**, click **+ Add bot** once for
+each bot seat (`areobot 1`, `areobot 2`, ...; **Remove bot** removes the last one), and start the
+game. Each bot plays strictly from its own hand and public board state (verified by hidden-information
+invariance tests). To hand an already-running seat to the bot, open
+`http://localhost:8080/api/tmbot?id=PLAYER_ID` (`&release=true` to take it back) — note that this
+endpoint is intended for local/solo convenience, not competitive multiplayer games.
+
+### Build from source (clean checkout)
+
+Model weights and derived `cards.json` tables are distributed via GitHub Releases under GPL-3.0
+([ml/LICENSE-MODELS](ml/LICENSE-MODELS), hashes in [ml/MODEL_CHECKSUMS.sha256](ml/MODEL_CHECKSUMS.sha256)):
 
 ```bash
-docker build -f ml/Dockerfile -t tmbot .
+./ml/scripts/fetch_models.sh
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t areobot .
 ```
 
-To run it without Docker, see [Play against it](ml/README.md#play-against-it).
+To run without Docker or explore the training pipeline, see [ml/README.md](ml/README.md) and
+[ml/NOTEBOOK.md](ml/NOTEBOOK.md).
+
+### Report areobot bugs & playtest results
+Please file **areobot** bugs, blunder reports, and playtest results on **this fork's Issues tab**
+([chakib-belgaid/terraforming-mars/issues](https://github.com/chakib-belgaid/terraforming-mars/issues)),
+not on the upstream `terraforming-mars/terraforming-mars` repository.
 
 ## Terraforming Mars Open-source
 
@@ -102,7 +130,8 @@ The code for the Yunohost Terraforming-Mars package is in this [GitHub repo](htt
 (Warning, this is not specifically supported.)
 
 ## ⬤ I want to report a bug or feature request
-Add it to our [issues tab](https://github.com/bafolts/terraforming-mars/issues/new).
+- For **areobot** bugs or playtest reports, open an issue on this fork: [chakib-belgaid/terraforming-mars/issues](https://github.com/chakib-belgaid/terraforming-mars/issues).
+- For base game rules bugs reproducible without bots, see upstream's [issues tab](https://github.com/terraforming-mars/terraforming-mars/issues/new).
 
 ## ⬤ I want to contribute to development
 See [contribution guide](https://github.com/terraforming-mars/terraforming-mars/blob/main/CONTRIBUTING.md) and [local development setup](https://github.com/terraforming-mars/terraforming-mars/wiki/Local-Setup).

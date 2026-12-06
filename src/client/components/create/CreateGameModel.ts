@@ -62,6 +62,4 @@ export type CreateGameModel = {
   startingPreludes: number;
   twoCorpsVariant: boolean;
   undoOption: boolean;
-  /** True for a Train AI game: the bot suggests each person's moves, and their decisions are recorded. */
-  trainAi: boolean;
 }

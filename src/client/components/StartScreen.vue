@@ -6,7 +6,6 @@
         <div class="start-screen-title-bottom">MARS</div>
       </div>
       <a class="start-screen-link start-screen-link--new-game" href="new-game" v-i18n>New game</a>
-      <a v-if="botEnabled" class="start-screen-link start-screen-link--train-ai" href="new-game?mode=train" v-i18n>Train AI</a>
       <a class="start-screen-link start-screen-link--how-to-play" href="https://github.com/terraforming-mars/terraforming-mars/wiki/Rulebooks" target="_blank" v-i18n>How to Play</a>
       <a class="start-screen-link start-screen-link--cards-list" href="cards" target="_blank" v-i18n>Cards list</a>
       <a class="start-screen-link start-screen-link--board-game" href="https://boardgamegeek.com/boardgame/167791/terraforming-mars" target="_blank" v-i18n>Board game</a>
@@ -42,24 +41,8 @@ import PreferencesIcon from '@/client/components/PreferencesIcon.vue';
 
 import raw_settings from '@/genfiles/settings.json';
 import * as constants from '@/common/constants';
-import {paths} from '@/common/app/paths';
-import {BotStatusModel} from '@/common/models/BotStatusModel';
 
 const previousViewport = ref('');
-/** True when the server plays bot seats, so a Train AI game can be offered. */
-const botEnabled = ref(false);
-
-onMounted(async () => {
-  try {
-    const response = await fetch(paths.API_TMBOT);
-    if (response.ok) {
-      const status: BotStatusModel = await response.json();
-      botEnabled.value = status.enabled === true;
-    }
-  } catch {
-    // A server that cannot say plays no bots.
-  }
-});
 
 // Set the viewport width to width=device-width on the start screen so mobile browsers use their actual CSS viewport width.
 // The current global viewport is width=1260, which prevents the home page from using the device width on phones.

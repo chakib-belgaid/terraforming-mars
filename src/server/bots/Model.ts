@@ -5,7 +5,6 @@ import type * as Ort from 'onnxruntime-web';
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
 import {BotDifficulty} from '@/common/bots/botNames';
-import {InputResponse} from '@/common/inputs/InputResponse';
 import {Choice} from '@/server/harness/Choices';
 import {describeSpaces, observe} from '@/server/harness/Observation';
 import {Decision} from '@/server/harness/Policy';
@@ -21,24 +20,6 @@ export type BotDecision = Decision & EncodableDecision;
 export type ModelScore = {
   logits: Float32Array;
   value: Float32Array;
-};
-
-/** One decision the bot made while answering an input. */
-export type SuggestionStep = {
-  prompt: string;
-  /** Labels of the choices offered. */
-  choices: ReadonlyArray<string>;
-  /** Index of the choice the bot picked. */
-  choice: number;
-};
-
-/** The bot's answer to the input a person is waiting for, offered as advice. */
-export type Suggestion = {
-  /** The player's request this answers. Stale once the player's request id changes. */
-  requestId: string;
-  response: InputResponse;
-  /** Each decision the bot made on the way to `response`, in order. */
-  steps: ReadonlyArray<SuggestionStep>;
 };
 
 /**

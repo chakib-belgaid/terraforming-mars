@@ -1,5 +1,5 @@
 /** The start of every seat name the bot plays, in any case. */
-export const BOT_NAME_PREFIX = 'tmbot';
+export const BOT_NAME_PREFIX = 'areobot';
 
 /** Selectable bot strength tiers, ordered from weakest to strongest. */
 export type BotDifficulty = 'easy' | 'medium' | 'hard';
@@ -7,7 +7,7 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard';
 export const BOT_DIFFICULTIES: ReadonlyArray<BotDifficulty> = ['easy', 'medium', 'hard'];
 export const DEFAULT_BOT_DIFFICULTY: BotDifficulty = 'hard';
 
-const BOT_NUMBER_PATTERN = /^tmbot\s+(\d+)(?:\s|$|\()/i;
+const BOT_NUMBER_PATTERN = /^areobot\s+(\d+)(?:\s|$|\()/i;
 const EASY_PATTERN = /(?:\b|\()easy(?:\b|\))/i;
 const MEDIUM_PATTERN = /(?:\b|\()medium(?:\b|\))/i;
 
@@ -16,8 +16,11 @@ export function isBotName(name: string): boolean {
   return name.toLowerCase().startsWith(BOT_NAME_PREFIX);
 }
 
-/** Difficulty tier parsed from a bot seat name; defaults to `'hard'` for plain `"tmbot..."` names. */
+/** Difficulty tier parsed from a bot seat name; defaults to `'hard'` for plain `"areobot..."` or non-bot names. */
 export function botDifficulty(name: string): BotDifficulty {
+  if (!isBotName(name)) {
+    return DEFAULT_BOT_DIFFICULTY;
+  }
   if (EASY_PATTERN.test(name)) {
     return 'easy';
   }
@@ -28,7 +31,7 @@ export function botDifficulty(name: string): BotDifficulty {
 }
 
 /**
- * The first of `"tmbot 1"`, `"tmbot 2"`, ... (with `" (easy)"` or `" (medium)"` for non-default
+ * The first of `"areobot 1"`, `"areobot 2"`, ... (with `" (easy)"` or `" (medium)"` for non-default
  * tiers) whose number no seat in `names` uses.
  */
 export function nextBotName(

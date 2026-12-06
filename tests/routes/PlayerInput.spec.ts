@@ -14,11 +14,6 @@ import {Payment} from '../../src/common/inputs/Payment';
 import {statusCode} from '@/common/http/statusCode';
 import {FakeClock} from '../common/FakeClock';
 import {INVALID_REQUEST_ID, RESPONDING_TOO_QUICKLY} from '@/common/app/AppErrorId';
-import {HumanRecorder} from '@/server/bots/HumanRecorder';
-import {Consent} from '@/server/bots/Consent';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 
 describe('PlayerInput', () => {
   let scaffolding: RouteTestScaffolding;
@@ -172,34 +167,6 @@ describe('PlayerInput', () => {
     expect(res.statusCode).eq(statusCode.badRequest);
     expect(JSON.parse(res.content).id).eq(INVALID_REQUEST_ID);
     expect(player.getWaitingFor()).eq(waitingFor);
-  });
-
-  it('records the answer, and the reason sent beside it, of a player who shares', async () => {
-    const player = TestPlayer.BLUE.newPlayer({beginner: true});
-    scaffolding.url = `/player/input?id=${player.id}`;
-    const game = Game.newInstance('gameid', [player], player.id, 'spectatorid');
-    await scaffolding.ctx.gameLoader.add(game);
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-route-')), 'decisions.jsonl');
-    const consent = new Consent(false);
-    consent.update(player, 'c0123456789abcdef0123', true);
-    const recorder = new HumanRecorder(file, consent);
-    const powerPlant: OrOptionsResponse = {type: 'or', index: 1, response: {type: 'projectCard', card: CardName.POWER_PLANT_STANDARD_PROJECT, payment: Payment.of({megacredits: 11})}};
-
-    const post = scaffolding.post(new PlayerInput(0, recorder), res);
-    const emit = Promise.resolve().then(() => {
-      scaffolding.req.emitString(JSON.stringify({requestId: player.requestId, reason: ' energy for later ', ...powerPlant}));
-      scaffolding.req.emitter.emit('end');
-    });
-    await Promise.all(([emit, post]));
-    await recorder.close();
-
-    expect(res.statusCode).eq(statusCode.ok);
-    expect(player.production.energy).eq(1);
-    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    expect(lines).has.length(1);
-    const {decision, choice, advice} = lines[0];
-    expect(decision.choices[choice].label).eq('Standard projects > Power Plant:SP [megacredits:11]');
-    expect(advice).deep.eq({reason: 'energy for later'});
   });
 
   describe('response interval', () => {

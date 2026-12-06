@@ -10,6 +10,7 @@
 !assets
 !scripts
 !ml/MODEL_CHECKSUMS.sha256
+!ml/LICENSE-MODELS
 !ml/models/v3-ppo-pilot-i6/model.onnx
 !ml/models/v3-ppo-pilot-i6/cards.json
 !ml/models/v2-ppo-val/model.onnx

@@ -17,7 +17,6 @@ import {RouteError} from './RouteError';
 import {readBody} from './readBody';
 import {stringToNumber} from '../database/utils';
 import {BotDriver} from '@/server/bots/BotDriver';
-import {HumanRecorder} from '@/server/bots/HumanRecorder';
 
 export const playerInputMetrics = {
   responseInterval: new prometheus.Histogram({
@@ -31,9 +30,7 @@ export const playerInputMetrics = {
 export class PlayerInput extends Handler {
   public static readonly INSTANCE = new PlayerInput();
 
-  public constructor(
-    private readonly minResponseIntervalMs = stringToNumber(process.env.MIN_RESPONSE_INTERVAL_MS, 0),
-    private readonly recorder = HumanRecorder.INSTANCE) {
+  public constructor(private readonly minResponseIntervalMs = stringToNumber(process.env.MIN_RESPONSE_INTERVAL_MS, 0)) {
     super();
   }
 
@@ -97,7 +94,6 @@ export class PlayerInput extends Handler {
       }
       const entity = JSON.parse(body) as InputResponse;
       validateRequestId(player, entity);
-      const reason = takeReason(entity);
 
       // Placed here because it fits in a temporally cohesive sense.
       this.resetTableauCardState(player);
@@ -105,12 +101,7 @@ export class PlayerInput extends Handler {
       if (this.isWaitingForUndo(player, entity)) {
         await this.performUndo(req, res, ctx, player);
       } else {
-        const advice = {suggestion: BotDriver.INSTANCE.suggestionFor(player), reason};
-        const recording = this.recorder.records(player) && !BotDriver.INSTANCE.isBot(player) ?
-          await this.recorder.capture(player, entity, advice) :
-          undefined;
         player.process(entity);
-        this.recorder.commit(recording);
         BotDriver.INSTANCE.wake(player.game);
         responses.writeJson(res, ctx, Server.getPlayerModel(player));
       }
@@ -165,15 +156,4 @@ function validateRequestId(player: IPlayer, entity: InputResponse) {
   }
   // Clearing this out to be compatible with the input response processors.
   delete sidechannel.requestId;
-}
-
-/** The longest explanation of an answer that is kept. */
-const MAX_REASON_LENGTH = 2000;
-
-// Takes the player's explanation of their answer, which the bot advice panel sends beside it.
-function takeReason(entity: InputResponse): string | undefined {
-  const sidechannel = entity as unknown as {reason?: unknown};
-  const reason = sidechannel.reason;
-  delete sidechannel.reason;
-  return typeof reason === 'string' && reason.trim() !== '' ? reason.trim().slice(0, MAX_REASON_LENGTH) : undefined;
 }

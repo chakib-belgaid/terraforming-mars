@@ -1,0 +1,13 @@
+# Model Weights & Feature Table License (`areobot`)
+
+The released `areobot` ONNX model weights (`v3-ppo-pilot-i6/model.onnx`, `v2-ppo-val/model.onnx`)
+and their accompanying card feature tables (`v3-ppo-pilot-i6/cards.json`, `v2-ppo-val/cards.json`),
+whose SHA-256 checksums are listed in `ml/MODEL_CHECKSUMS.sha256`, are licensed under the
+**GNU General Public License v3.0 (GPL-3.0-only)** — the same license as the repository
+([LICENSE](../LICENSE)).
+
+- `cards.json` is generated from card definitions in this GPL-3.0 repository.
+- `model.onnx` checkpoints were trained solely by self-play against the in-memory game engine in
+  this repository; no third-party human game logs were used.
+- This project is an unofficial open-source fan project and is not affiliated with FryxGames,
+  Asmodee Digital, or Steam.

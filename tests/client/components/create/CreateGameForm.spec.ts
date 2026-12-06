@@ -297,28 +297,6 @@ describe('CreateGameForm', () => {
     }
   });
 
-  it('opens in Train AI mode from the start screen, with a bot seated', async () => {
-    const originalFetch = global.fetch;
-    const originalUrl = window.location.href;
-    try {
-      global.fetch = (() => Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({enabled: true}),
-      } as Response)) as typeof fetch;
-      window.history.replaceState({}, '', '/new-game?mode=train');
-      const wrapper = shallowMount(CreateGameForm, {...globalConfig});
-      await flushPromises();
-
-      const model = wrapper.vm as unknown as CreateGameModel;
-      expect((wrapper.find('#trainAi-checkbox').element as HTMLInputElement).checked).is.true;
-      expect(model.players[1].name).eq('tmbot 1');
-      expect(wrapper.vm.newGameConfig.trainAi).is.true;
-    } finally {
-      global.fetch = originalFetch;
-      window.history.replaceState({}, '', originalUrl);
-    }
-  });
-
   it('seats each bot in a new seat with its own name', () => {
     const wrapper = shallowMount(CreateGameForm, {
       ...globalConfig,
@@ -328,7 +306,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.addBot();
 
     expect(wrapper.vm.playersCount).eq(3);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'tmbot 1', 'tmbot 2']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1', 'areobot 2']);
   });
 
   it('seats a bot in an unnamed seat before adding one', () => {
@@ -341,7 +319,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.addBot();
 
     expect(wrapper.vm.playersCount).eq(3);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'Bob', 'tmbot 1']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'Bob', 'areobot 1']);
   });
 
   it('adds no bot when all six seats are named', () => {
@@ -357,7 +335,7 @@ describe('CreateGameForm', () => {
 
     expect(wrapper.vm.canAddBot).is.false;
     expect(wrapper.vm.playersCount).eq(6);
-    expect(wrapper.vm.getPlayers.some((player) => player.name.startsWith('tmbot'))).is.false;
+    expect(wrapper.vm.getPlayers.some((player) => player.name.startsWith('areobot'))).is.false;
   });
 
   it('removes the last bot with its seat', () => {
@@ -370,7 +348,7 @@ describe('CreateGameForm', () => {
     wrapper.vm.removeBot();
 
     expect(wrapper.vm.playersCount).eq(2);
-    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'tmbot 1']);
+    expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq(['', 'areobot 1']);
 
     wrapper.vm.removeBot();
     wrapper.vm.removeBot();
@@ -384,7 +362,7 @@ describe('CreateGameForm', () => {
       ...globalConfig,
     });
     wrapper.vm.playersCount = 3;
-    wrapper.vm.players[1].name = 'tmbot 1';
+    wrapper.vm.players[1].name = 'areobot 1';
     wrapper.vm.players[2].name = 'Bob';
     wrapper.vm.firstIndex = 3;
 
@@ -395,7 +373,7 @@ describe('CreateGameForm', () => {
 
     wrapper.vm.addBot();
 
-    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['tmbot 1', 'green']]);
+    expect(wrapper.vm.getPlayers.map((player) => [player.name, player.color])).deep.eq([['', 'red'], ['Bob', 'yellow'], ['areobot 1', 'green']]);
   });
 
   it('seats bots with the selected difficulty tier from api/tmbot', async () => {
@@ -418,9 +396,9 @@ describe('CreateGameForm', () => {
 
       expect(wrapper.vm.getPlayers.map((player) => player.name)).deep.eq([
         '',
-        'tmbot 1 (easy)',
-        'tmbot 2 (medium)',
-        'tmbot 3',
+        'areobot 1 (easy)',
+        'areobot 2 (medium)',
+        'areobot 3',
       ]);
     } finally {
       global.fetch = originalFetch;
