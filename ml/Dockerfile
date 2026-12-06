@@ -40,6 +40,12 @@ RUN find node_modules/onnxruntime-web/dist -type f ! -name 'ort.node.min.js' ! -
   ! -name 'ort-wasm-simd-threaded.mjs' ! -name 'ort-wasm-simd-threaded.wasm' -delete
 
 FROM node:${NODE_VERSION} AS base
+# Apply Debian security updates (e.g. openssl) and strip build-time package managers unused at runtime.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+  && rm -rf /var/lib/apt/lists/* \
+    /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+    /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /usr/src/app
 COPY ["LICENSE", "package.json", "package-lock.json", "./"]
 COPY --from=installprod /usr/src/app/node_modules ./node_modules
