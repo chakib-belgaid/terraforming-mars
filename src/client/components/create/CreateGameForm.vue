@@ -13,16 +13,24 @@
                 {{ getPlayersCountText(pCount) }}
               </label>
             </div>
-            <div v-if="botsAvailable" class="create-game-bot-buttons">
-              <select v-if="botDifficulties.length > 1" v-model="botDifficulty" class="create-game-bot-difficulty" aria-label="Bot difficulty">
-                <option v-for="tier in botDifficulties" :key="tier" :value="tier">
-                  {{ botDifficultyLabel(tier) }}
-                </option>
-              </select>
-              <AppButton class="create-game-add-bot" title="Add bot" :disabled="!canAddBot" @click="addBot" />
-              <AppButton class="create-game-remove-bot" title="Remove bot" :disabled="lastBotSeat === undefined" @click="removeBot" />
-            </div>
             <template v-if="botsAvailable">
+              <div class="create-game-subsection-label" v-i18n>Bots</div>
+              <div v-if="botDifficulties.length > 1" class="create-game-bot-difficulty" role="radiogroup" :aria-label="$t('Bot difficulty')">
+                <template v-for="tier in botDifficulties" :key="tier">
+                  <input type="radio" :value="tier" name="botDifficulty" v-model="botDifficulty" :id="'bot-difficulty-' + tier">
+                  <label :for="'bot-difficulty-' + tier" class="create-game-bot-tier">
+                    {{ botDifficultyLabel(tier) }}
+                  </label>
+                </template>
+              </div>
+              <div class="create-game-bot-buttons">
+                <button type="button" class="create-game-bot-action create-game-add-bot" :disabled="!canAddBot" @click="addBot">
+                  <span v-i18n>+ Add bot</span>
+                </button>
+                <button type="button" class="create-game-bot-action create-game-remove-bot" :disabled="lastBotSeat === undefined" @click="removeBot">
+                  <span v-i18n>Remove bot</span>
+                </button>
+              </div>
               <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
               <label for="trainAi-checkbox" title="Single-human companion mode: the bot suggests each of your moves (off when 2+ humans play)">
                 <span v-i18n>Train AI</span>
@@ -864,9 +872,9 @@ export default defineComponent({
     },
     botDifficultyLabel(tier: BotDifficulty): string {
       switch (tier) {
-      case 'easy': return 'Bot: Easy';
-      case 'medium': return 'Bot: Medium';
-      case 'hard': return 'Bot: Hard';
+      case 'easy': return this.$t('Easy');
+      case 'medium': return this.$t('Medium');
+      case 'hard': return this.$t('Hard');
       }
     },
     /** Seats a bot, named "tmbot N" (or "tmbot N (tier)"), in the first unnamed seat after the first, or in a new seat. */

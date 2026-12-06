@@ -72,20 +72,59 @@
   flex-flow: row nowrap;
 }
 
+.create-game-bot-difficulty {
+  display: flex;
+  flex-direction: column;
+}
+
+.create-game-page-column label.create-game-bot-tier {
+  height: 44px;
+  line-height: 24px;
+  font-size: 19px;
+  padding: 10px 14px;
+  margin: 3px 4px;
+}
+
 .create-game-bot-buttons {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 10px 4px 0;
+  margin: 4px 0;
 }
 
-.create-game-bot-difficulty {
-  background: #222;
-  color: #fff;
-  border: 1px solid #666;
-  border-radius: 4px;
-  padding: 4px 6px;
-  font-size: 14px;
+.create-game-bot-action {
+  color: #ccc;
+  background-color: @grey_850;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  font-family: Ubuntu, sans-serif;
+  font-size: 20px;
+  height: 50px;
+  line-height: 1;
+  margin: 4px;
+  padding: 10px 14px;
+  min-width: 125px;
+  cursor: pointer;
+  text-align: center;
+
+  &:hover:not(:disabled) {
+    background-color: rgb(104, 104, 104);
+    color: #fff;
+  }
+
+  &:active:not(:disabled) {
+    background-color: rgb(199, 199, 199);
+    color: black;
+  }
+
+  &:focus-visible {
+    outline: 3px solid #ffcc64;
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
 }
 
 
