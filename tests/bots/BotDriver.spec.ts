@@ -94,6 +94,56 @@ describe('BotDriver', () => {
     expect(legacy.difficultyOf(other)).eq('hard');
   });
 
+  it('preserves name-derived difficulty for legacy array and unoverridden seats across saves until overridden', async () => {
+    const human = new Player('alice', 'red', false, 0, 'p-red-legacy');
+    const humanAssigned = new Player('bob', 'green', false, 0, 'p-green-legacy');
+    const easyNamed = new Player('areobot 1 (easy)', 'blue', false, 0, 'p-blue-legacy');
+    const mediumNamed = new Player('areobot 2 (medium)', 'yellow', false, 0, 'p-yellow-legacy');
+    const game = Game.newInstance('g-legacy', [human, humanAssigned, easyNamed, mediumNamed], human.id, 's-legacy', {}, new SeededRandom(0.5));
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tmbot-')), 'seats.json');
+    fs.writeFileSync(file, JSON.stringify([humanAssigned.id, easyNamed.id, mediumNamed.id]));
+
+    const hardAsked: Array<Color> = [];
+    const mediumAsked: Array<Color> = [];
+    const hardModel: IModel = {
+      description: 'hard model',
+      name: 'hard',
+      choose: (d) => {
+        hardAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+    const mediumModel: IModel = {
+      description: 'medium model',
+      name: 'medium',
+      choose: (d) => {
+        mediumAsked.push(d.color);
+        return Promise.resolve(0);
+      },
+    };
+
+    const driver = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(driver.difficultyOf(easyNamed)).eq('easy');
+    expect(driver.difficultyOf(mediumNamed)).eq('medium');
+    expect(driver.difficultyOf(humanAssigned)).eq('hard');
+
+    await driver.play(game);
+    expect(hardAsked.every((c) => c === 'green')).is.true;
+    expect(mediumAsked.every((c) => c === 'yellow')).is.true;
+
+    // Trigger writeSeats() via an unoverridden assign and verify reload keeps name-derived tiers.
+    driver.assign(easyNamed);
+    const reloaded = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(reloaded.difficultyOf(easyNamed)).eq('easy');
+    expect(reloaded.difficultyOf(mediumNamed)).eq('medium');
+    expect(reloaded.difficultyOf(humanAssigned)).eq('hard');
+
+    // Explicit tier override now wins and persists.
+    reloaded.assign(easyNamed, 'hard');
+    const overridden = new BotDriver(hardModel, 0, file, undefined, {medium: mediumModel});
+    expect(overridden.difficultyOf(easyNamed)).eq('hard');
+  });
+
   it('does nothing without a model service', async () => {
     const [game, , bot] = newGame();
     const driver = new BotDriver(undefined);
