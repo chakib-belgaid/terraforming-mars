@@ -151,4 +151,32 @@ describe('HumanRecorder', () => {
     await recorder.close();
     expect(fs.existsSync(file)).is.false;
   });
+
+  it('records empty winners for a solo loss and the player color for a solo win', async () => {
+    const [soloLoss, lossPlayer] = testGame(1, {}, '-solo-loss');
+    consent.update(lossPlayer, contributor, true);
+    soloLoss.phase = Phase.END;
+    recorder.maybeRecordResult(soloLoss);
+
+    const [soloTrLoss, trLossPlayer] = testGame(1, {soloTR: true}, '-solo-tr-loss');
+    consent.update(trLossPlayer, contributor, true);
+    trLossPlayer.setTerraformRating(62);
+    soloTrLoss.phase = Phase.END;
+    recorder.maybeRecordResult(soloTrLoss);
+
+    const [soloTrWin, trWinPlayer] = testGame(1, {soloTR: true}, '-solo-tr-win');
+    consent.update(trWinPlayer, contributor, true);
+    trWinPlayer.setTerraformRating(63);
+    soloTrWin.phase = Phase.END;
+    recorder.maybeRecordResult(soloTrWin);
+
+    await recorder.close();
+
+    const lines = readLines(file);
+    expect(lines.map((line) => [line.result?.gameId, line.result?.winners])).deep.eq([
+      [soloLoss.id, []],
+      [soloTrLoss.id, []],
+      [soloTrWin.id, [trWinPlayer.color]],
+    ]);
+  });
 });

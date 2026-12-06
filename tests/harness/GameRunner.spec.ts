@@ -1,9 +1,10 @@
 import {expect} from 'chai';
 import {DEFAULT_EXPANSIONS} from '@/common/cards/GameModule';
 import {GameOptions} from '@/server/game/GameOptions';
-import {GameResult, runGame} from '@/server/harness/GameRunner';
+import {GameResult, gameWinners, playerResult, runGame} from '@/server/harness/GameRunner';
 import {Decision, RandomPolicy} from '@/server/harness/Policy';
 import {Observation} from '@/server/harness/Observation';
+import {testGame} from '../TestGame';
 
 function play(seed: number, expansions: Partial<GameOptions['expansions']> = {}, onDecision?: (d: Decision, c: number) => void): Promise<GameResult> {
   return runGame(
@@ -77,5 +78,14 @@ describe('GameRunner', () => {
     expect(observation.players).has.length(2);
     expect(observation.hand).has.length(observation.players[0].handSize);
     expect(JSON.stringify(observation)).has.length.lessThan(10000);
+  });
+
+  it('uses solo win criteria in gameWinners for solo games', () => {
+    const [soloLoss, lossPlayer] = testGame(1, {}, '-gr-solo-loss');
+    expect(gameWinners(soloLoss, [playerResult(lossPlayer)])).deep.eq([]);
+
+    const [soloWin, winPlayer] = testGame(1, {soloTR: true}, '-gr-solo-win');
+    winPlayer.setTerraformRating(63);
+    expect(gameWinners(soloWin, [playerResult(winPlayer)])).deep.eq([winPlayer.color]);
   });
 });

@@ -64,9 +64,9 @@ def outcomes(result: Mapping[str, Any]) -> dict[str, dict[str, float]]:
         won = 1.0 / len(winners) if player["color"] in winners else 0.0
         by_color[player["color"]] = {
             "won": won,
-            "margin": float(player["victoryPoints"] - max(others, default=0)),
+            "margin": float(player["victoryPoints"] - max(others)) if others else 0.0,
             "vp": float(player["victoryPoints"]),
-            "rank": float(rank),
+            "rank": float(won if n <= 1 else rank),
         }
     return by_color
 

@@ -69,7 +69,7 @@ export type GameResult = {
   forcedChoices: number;
   rejections: Array<Rejection>;
   players: Array<PlayerResult>;
-  /** Colors with the most victory points, ties broken by M€. Empty for abandoned games. */
+  /** Colors with the most victory points, ties broken by M€. Empty for abandoned games or solo losses. */
   winners: Array<Color>;
 };
 
@@ -93,6 +93,14 @@ export function winners(players: ReadonlyArray<PlayerResult>): Array<Color> {
   const leaders = players.filter((p) => p.victoryPoints === best);
   const richest = Math.max(...leaders.map((p) => p.megacredits));
   return leaders.filter((p) => p.megacredits === richest).map((p) => p.color);
+}
+
+/** Winning colors of a finished game: solo win check in solo mode, otherwise top VP (ties broken by M€). */
+export function gameWinners(game: IGame, players: ReadonlyArray<PlayerResult>): Array<Color> {
+  if (game.isSoloMode()) {
+    return game.isSoloModeWin() ? players.map((p) => p.color) : [];
+  }
+  return winners(players);
 }
 
 /** Clears per-request card state, as the web route does before processing a player's response. */
@@ -223,6 +231,6 @@ export async function runGame(
 
   result.generation = game.generation;
   result.players = game.players.map(playerResult);
-  result.winners = result.finished ? winners(result.players) : [];
+  result.winners = result.finished ? gameWinners(game, result.players) : [];
   return result;
 }

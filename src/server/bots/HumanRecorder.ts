@@ -7,7 +7,7 @@ import {GameId} from '@/common/Types';
 import {Phase} from '@/common/Phase';
 import {InputResponse} from '@/common/inputs/InputResponse';
 import {titleText} from '@/server/harness/Choices';
-import {GameResult, playerResult, resetTableauCardState, winners} from '@/server/harness/GameRunner';
+import {GameResult, gameWinners, playerResult, resetTableauCardState} from '@/server/harness/GameRunner';
 import {replay} from '@/server/harness/Replay';
 import {botDecision} from './Model';
 import {Consent} from './Consent';
@@ -176,7 +176,7 @@ export class HumanRecorder {
     this.ended.add(game.id);
     try {
       const players = game.players.map(playerResult);
-      const result: RecordedResult = {gameId: game.id, finished: true, generation: game.generation, players, winners: winners(players)};
+      const result: RecordedResult = {gameId: game.id, finished: true, generation: game.generation, players, winners: gameWinners(game, players)};
       this.write([JSON.stringify({type: 'result', result})]);
       const tally = this.tallies.get(game.id);
       this.tallies.delete(game.id);
