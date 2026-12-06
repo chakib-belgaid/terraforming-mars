@@ -31,6 +31,10 @@
                   <span v-i18n>Remove bot</span>
                 </button>
               </div>
+              <input type="checkbox" v-model="trainAi" id="trainAi-checkbox">
+              <label for="trainAi-checkbox" title="Tag this game as Train AI (opt-in move recording, no move suggestions shown)">
+                <span v-i18n>Train AI</span>
+              </label>
             </template>
           </div>
 
@@ -703,6 +707,8 @@ export default defineComponent({
   mounted() {
     setDocumentTitle('Create New Game');
     this.restoreLastSettings();
+    // The start screen's Train AI link opens this form as new-game?mode=train.
+    this.trainAi = new URLSearchParams(window.location.search).get('mode') === 'train';
     this.loadBotStatus();
 
     // Set the viewport width to width=device-width on the create game form so mobile browsers use their actual CSS viewport width.
@@ -759,6 +765,7 @@ export default defineComponent({
         aresExtremeVariant: this.aresExtremeVariant,
         politicalAgendasExtension: this.politicalAgendasExtension,
         undoOption: this.undoOption,
+        trainAi: this.botsAvailable && this.trainAi,
         showTimers: this.showTimers,
         fastModeOption: this.fastModeOption,
         removeNegativeGlobalEventsOption: this.removeNegativeGlobalEventsOption,
@@ -854,6 +861,9 @@ export default defineComponent({
             if (!this.botDifficulties.includes(this.botDifficulty)) {
               this.botDifficulty = this.botDifficulties[this.botDifficulties.length - 1];
             }
+          }
+          if (this.botsAvailable && this.trainAi && this.lastBotSeat === undefined) {
+            this.addBot();
           }
         }
       } catch {

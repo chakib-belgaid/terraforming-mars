@@ -62,4 +62,6 @@ export type CreateGameModel = {
   startingPreludes: number;
   twoCorpsVariant: boolean;
   undoOption: boolean;
+  /** True for a Train AI game: seats areobot so players can opt in to record their moves. */
+  trainAi: boolean;
 }

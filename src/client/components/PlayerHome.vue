@@ -50,6 +50,7 @@
       <div class="player-home-block player-home-block--actions nofloat">
         <a name="actions" class="player-home-anchor"></a>
         <DynamicTitle title="Actions" :color="thisPlayer.color" />
+        <ShareNotice v-if="game.phase !== 'end'" :playerId="playerView.id" />
         <WaitingFor v-if="game.phase !== 'end'" :playerView="playerView" :waitingfor="playerView.waitingFor" :requestId="playerView.requestId" />
       </div>
 
@@ -157,6 +158,7 @@ import {defineComponent} from 'vue';
 import Card from '@/client/components/card/Card.vue';
 import PlayersOverview from '@/client/components/overview/PlayersOverview.vue';
 import WaitingFor from '@/client/components/WaitingFor.vue';
+import ShareNotice from '@/client/components/ShareNotice.vue';
 import Sidebar from '@/client/components/Sidebar.vue';
 import Colony from '@/client/components/colonies/Colony.vue';
 import LogPanel from '@/client/components/logpanel/LogPanel.vue';
@@ -289,6 +291,7 @@ export default defineComponent({
     Card,
     PlayersOverview,
     WaitingFor,
+    ShareNotice,
     Sidebar,
     Colony,
     LogPanel,

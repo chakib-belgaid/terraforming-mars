@@ -459,14 +459,15 @@ then rebuild with `docker compose up -d --build`. Game data stays in the `tm-db`
 service itself runs on the Mac (step 1 above), not in the container; while it is down, bot seats
 play with the heuristic.
 
-`ml/Dockerfile` instead builds one image with the game server and the released `areobot` models
-(`v3-ppo-pilot-i6` for Hard and `v2-ppo-val` for Medium; Easy uses the built-in heuristic). The game
-server runs the ONNX models itself, so the image has no Python:
+`ml/Dockerfile` on `areobot-train` builds the training image variant (`chakibmed/areobot:v3-pilot-i6-train`
+/ `:train`) with the game server, the released `areobot` models (`v3-ppo-pilot-i6` for Hard and `v2-ppo-val`
+for Medium; Easy uses the built-in heuristic), and opt-in human move recording (`TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`,
+without bot move suggestions). The game server runs the ONNX models itself, so the image has no Python:
 
 ```bash
 ./ml/scripts/fetch_models.sh
-docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t areobot .
-docker run -d -p 127.0.0.1:8080:8080 -v areobot-db:/usr/src/app/db areobot
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
+docker run -d -p 127.0.0.1:8080:8080 -v areobot-train-db:/usr/src/app/db chakibmed/areobot:v3-pilot-i6-train
 ```
 
 `TMBOT_MODEL` names the model directory inside the container, e.g. a mounted
@@ -491,4 +492,27 @@ launchctl bootout gui/$(id -u)/local.tmbot.serve                                
 The model is strongest where it was trained. `mix-1` trained at two to five drafted players with
 Corporate Era, Prelude and Prelude 2, and Venus Next, Colonies, Turmoil and Promos in about half the
 games each, on all 12 boards.
+
+## Record people's games (`areobot-train`)
+
+To fine-tune on human decisions rather than self-play alone, the `areobot-train` variant records
+consented human decisions in the same JSONL format as the harness (`src/server/harness/Replay.ts` ->
+`decision`, `skip`, and `result` lines). Only players who opt in are recorded, each under their
+browser's random contributor ID (`c` + 24 hex digits). Lines append to `TMBOT_RECORD` (default
+`db/human-decisions.jsonl`; `/usr/src/app/db/human-decisions.jsonl` in `ml/Dockerfile`).
+
+- **Explicit opt-in consent:** Each human seat sees a consent banner (`Share my moves` / `Don't share`)
+  on `PlayerHome` and `PlayerSetupView`. Nothing is recorded before clicking **Share my moves** unless
+  the host explicitly sets `TMBOT_SHARE=on` (off by default, including in **Train AI** games).
+- **No agent suggestions:** The **Train AI** button on the start screen opens `/new-game?mode=train`
+  with `Train AI` ticked and an `areobot` opponent seated, without displaying bot move proposals or
+  advisor panels during play.
+- **Permanent withdrawal & anonymized export:** Stopping sharing records the contributor ID in
+  `TMBOT_CONSENT_FILE` (default `db/tmbot-consent.json`) under `withdrawn`. Exporting strips withdrawn
+  contributors and replaces game/seat IDs:
+
+```bash
+npx tsx src/server/bots/exportRecords.ts --out export.jsonl
+uv run --directory ml python -m tmbot.dataset ../export.jsonl --out data/human-shards
+```
 

@@ -16,6 +16,8 @@ export type GameOptions = {
 
   // Configuration
   undoOption: boolean;
+  /** True for a Train AI game: seats areobot so players can opt in to record their moves. */
+  trainAi: boolean;
   showTimers: boolean;
   fastModeOption: boolean;
   showVP: ShowVP;
@@ -106,5 +108,6 @@ export const DEFAULT_GAME_OPTIONS: GameOptions = {
   startingPreludes: constants.PRELUDE_CARDS_DEALT_PER_PLAYER,
   automa: false,
   undoOption: false,
+  trainAi: false,
   twoCorpsVariant: false,
 };

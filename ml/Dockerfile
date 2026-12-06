@@ -1,9 +1,13 @@
-# The game server with areobot playing the seats named "areobot...", in one image, without Python.
+# The game server with areobot playing the seats named "areobot...", plus opt-in human move
+# recording (no bot move suggestions), in one image, without Python.
+#
+# Published as a separate training tag (`chakibmed/areobot:v3-pilot-i6-train` / `:train`), distinct
+# from the zero-recording play image (`chakibmed/areobot:v3-pilot-i6` / `:latest` on branch `areobot`).
 #
 # Build from the repository root (copies Hard from ml/models/v3-ppo-pilot-i6 and Medium from
 # ml/models/v2-ppo-val; Easy uses the built-in heuristic):
 #   ./ml/scripts/fetch_models.sh
-#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t areobot .
+#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
 # SOURCE_VERSION is the version the interface shows: the build context has no .git to read it from.
 # To ship another model, set MODEL / MEDIUM_MODEL and let ml/Dockerfile.dockerignore through its files.
 ARG NODE_VERSION=26-trixie-slim
@@ -35,11 +39,11 @@ RUN find node_modules/onnxruntime-web/dist -type f ! -name 'ort.node.min.js' ! -
 
 FROM node:${NODE_VERSION}
 ARG SOURCE_VERSION=unknown
-LABEL org.opencontainers.image.title="areobot" \
-      org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) for open-source Terraforming Mars" \
-      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot" \
+LABEL org.opencontainers.image.title="areobot-train" \
+      org.opencontainers.image.description="Local RL bot opponents (Easy / Medium / Hard) with opt-in human move recording (no move suggestions) for open-source Terraforming Mars" \
+      org.opencontainers.image.source="https://github.com/chakib-belgaid/terraforming-mars/tree/areobot-train" \
       org.opencontainers.image.revision="${SOURCE_VERSION}" \
-      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot/LICENSE"
+      org.opencontainers.image.documentation="https://github.com/chakib-belgaid/terraforming-mars/blob/areobot-train/LICENSE"
 
 WORKDIR /usr/src/app
 COPY ["LICENSE", "package.json", "package-lock.json", "./"]
@@ -67,6 +71,8 @@ USER tfm
 
 ENV TMBOT_MODEL=/usr/src/app/ml/model
 ENV TMBOT_MODEL_MEDIUM=/usr/src/app/ml/model-medium
+# Opt-in human decisions for training areobot (nothing records until a player consents; TMBOT_SHARE stays off by default).
+ENV TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl
 VOLUME /usr/src/app/db
 EXPOSE 8080
 CMD ["node", "build/src/server/server.js"]

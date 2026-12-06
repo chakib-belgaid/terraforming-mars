@@ -10,6 +10,7 @@ import {Choice, decide} from '@/server/harness/Choices';
 import {resetTableauCardState} from '@/server/harness/GameRunner';
 import {HeuristicPolicy} from '@/server/harness/HeuristicPolicy';
 import {DecisionContext} from '@/server/harness/Policy';
+import {HumanRecorder} from './HumanRecorder';
 import {LookaheadConfig, chooseWithLookahead, lookaheadFromEnvironment} from './Lookahead';
 import {BotDecision, IModel, ModelRegistry, botDecision, modelFromEnvironment, tierModelsFromEnvironment} from './Model';
 
@@ -149,6 +150,8 @@ export class BotDriver {
     for (let moves = 0; moves < MAX_MOVES_PER_WAKE; moves++) {
       this.again.delete(game.id);
       if (game.phase === Phase.END) {
+        // A bot's move may end the game, after the last move a person made.
+        HumanRecorder.INSTANCE.maybeRecordResult(game);
         return;
       }
       // Optional inputs, such as the draft repick offered while others draft, are not turns:
