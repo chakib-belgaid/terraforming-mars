@@ -58,14 +58,21 @@ COPY ["ml/models/${MEDIUM_MODEL}/model.onnx", "ml/models/${MEDIUM_MODEL}/cards.j
 COPY ["ml/MODEL_CHECKSUMS.sha256", "ml/LICENSE-MODELS", "ml/"]
 # The models' names, for the interface's debug tag: their source directories are not in the image.
 RUN echo "${MODEL}" > ml/model/name && echo "${MEDIUM_MODEL}" > ml/model-medium/name
-# Fails the build on SHA-256 mismatch (for checksummed models) or if ONNX Runtime cannot load both bundled models.
-RUN node -e "const ort = require('onnxruntime-web'), fs = require('fs'), crypto = require('crypto');\
+# Fails the build on SHA-256 mismatch (for checksummed models), invalid cards.json, or if ONNX Runtime cannot load both bundled models.
+RUN node -e "(async () => {\
+  const ort = require('onnxruntime-web'), fs = require('fs'), crypto = require('crypto');\
+  ort.env.wasm.numThreads = 1;\
   const expected = Object.fromEntries(fs.readFileSync('ml/MODEL_CHECKSUMS.sha256', 'utf8').trim().split(String.fromCharCode(10)).map((l) => { const parts = l.trim().split(' ').filter(Boolean); return [parts[1], parts[0]]; }));\
   for (const [key, file] of [['ml/models/${MODEL}/model.onnx', 'ml/model/model.onnx'], ['ml/models/${MODEL}/cards.json', 'ml/model/cards.json'], ['ml/models/${MEDIUM_MODEL}/model.onnx', 'ml/model-medium/model.onnx'], ['ml/models/${MEDIUM_MODEL}/cards.json', 'ml/model-medium/cards.json']]) {\
-    if (expected[key]) { const got = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); if (got !== expected[key]) { throw new Error('SHA-256 mismatch for ' + key + ': ' + got + ' != ' + expected[key]); } console.log(file, 'sha256 OK'); }\
+    const buf = fs.readFileSync(file);\
+    if (file.endsWith('.json')) { JSON.parse(buf.toString('utf8')); }\
+    if (expected[key]) { const got = crypto.createHash('sha256').update(buf).digest('hex'); if (got !== expected[key]) { throw new Error('SHA-256 mismatch for ' + key + ': ' + got + ' != ' + expected[key]); } console.log(file, 'sha256 OK'); }\
   }\
-  Promise.all(['ml/model/model.onnx', 'ml/model-medium/model.onnx'].map((p) =>\
-    ort.InferenceSession.create(fs.readFileSync(p)).then((s) => console.log(p, 'loads:', s.inputNames.length, 'inputs'))))"
+  for (const p of ['ml/model/model.onnx', 'ml/model-medium/model.onnx']) {\
+    const s = await ort.InferenceSession.create(fs.readFileSync(p));\
+    console.log(p, 'loads:', s.inputNames.length, 'inputs');\
+  }\
+})().catch((err) => { console.error(err); process.exit(1); })"
 
 RUN useradd --system --home-dir /usr/src/app tfm && mkdir db && chown tfm db
 USER tfm

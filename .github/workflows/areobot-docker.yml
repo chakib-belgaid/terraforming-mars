@@ -45,15 +45,19 @@ env:
   DEFAULT_RELEASE_TAG: areobot-v3-pilot-i6
 
 jobs:
-  docker:
+  meta:
     runs-on: ubuntu-latest
+    outputs:
+      should_push: ${{ steps.compute.outputs.should_push }}
+      should_deploy: ${{ steps.compute.outputs.should_deploy }}
+      release_tag: ${{ steps.compute.outputs.release_tag }}
+      play_tags: ${{ steps.compute.outputs.play_tags }}
+      train_tags: ${{ steps.compute.outputs.train_tags }}
+      build_outputs: ${{ steps.compute.outputs.build_outputs }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
       - name: Compute build metadata
-        id: meta
+        id: compute
         env:
           EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
@@ -77,12 +81,6 @@ jobs:
             fi
           fi
 
-          if [[ "${should_push}" == "true" ]]; then
-            platforms="linux/amd64,linux/arm64"
-          else
-            platforms="linux/amd64"
-          fi
-
           release_tag="${DEFAULT_RELEASE_TAG}"
           version_tag="${DEFAULT_IMAGE_TAG}"
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
@@ -100,17 +98,23 @@ jobs:
             train_tags="${train_tags},${DOCKER_REPO}:train"
           fi
 
+          if [[ "${should_push}" == "true" ]]; then
+            build_outputs="type=image,name=${DOCKER_REPO},push-by-digest=true,name-canonical=true,push=true"
+          else
+            build_outputs="type=image,name=${DOCKER_REPO}:ci-check,push=false"
+          fi
+
           {
             echo "should_push=${should_push}"
             echo "should_deploy=${should_deploy}"
-            echo "platforms=${platforms}"
             echo "release_tag=${release_tag}"
             echo "play_tags=${play_tags}"
             echo "train_tags=${train_tags}"
+            echo "build_outputs=${build_outputs}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Verify Docker Hub credentials for push
-        if: steps.meta.outputs.should_push == 'true'
+        if: steps.compute.outputs.should_push == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -120,61 +124,171 @@ jobs:
             exit 1
           fi
 
+  build:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
       - name: Fetch and verify ONNX models
         env:
           AREOBOT_REPO: ${{ github.repository }}
-          AREOBOT_RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          AREOBOT_RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
         run: ./ml/scripts/fetch_models.sh --tag "${AREOBOT_RELEASE_TAG}"
-
-      - name: Set up QEMU
-        if: steps.meta.outputs.should_push == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
-        if: steps.meta.outputs.should_push == 'true'
+        if: needs.meta.outputs.should_push == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push play image (zero recording)
+      - name: Build play image (${{ matrix.platform }})
         id: build_play
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ml/Dockerfile
           target: play
-          platforms: ${{ steps.meta.outputs.platforms }}
-          push: ${{ steps.meta.outputs.should_push == 'true' }}
-          tags: ${{ steps.meta.outputs.play_tags }}
+          platforms: ${{ matrix.platform }}
+          outputs: ${{ needs.meta.outputs.build_outputs }}
           build-args: |
             SOURCE_VERSION=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Build and push train image (opt-in move recording, no bot suggestions)
+      - name: Build train image (${{ matrix.platform }})
+        id: build_train
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ml/Dockerfile
           target: train
-          platforms: ${{ steps.meta.outputs.platforms }}
-          push: ${{ steps.meta.outputs.should_push == 'true' }}
-          tags: ${{ steps.meta.outputs.train_tags }}
+          platforms: ${{ matrix.platform }}
+          outputs: ${{ needs.meta.outputs.build_outputs }}
           build-args: |
             SOURCE_VERSION=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Record per-arch image digests
+        if: needs.meta.outputs.should_push == 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLAY_DIGEST: ${{ steps.build_play.outputs.digest }}
+          TRAIN_DIGEST: ${{ steps.build_train.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for d in "${PLAY_DIGEST}" "${TRAIN_DIGEST}"; do
+            if [[ ! "${d}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected sha256:... digest for ${ARCH}, got '${d}'."
+              exit 1
+            fi
+          done
+          mkdir -p /tmp/digests
+          jq -n \
+            --arg arch "${ARCH}" \
+            --arg play "${PLAY_DIGEST}" \
+            --arg train "${TRAIN_DIGEST}" \
+            '{arch: $arch, play: $play, train: $train}' > "/tmp/digests/${ARCH}.json"
+
+      - name: Upload per-arch digests
+        if: needs.meta.outputs.should_push == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [meta, build]
+    if: needs.meta.outputs.should_push == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download per-arch digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest lists
+        id: manifests
+        env:
+          PLAY_TAGS: ${{ needs.meta.outputs.play_tags }}
+          TRAIN_TAGS: ${{ needs.meta.outputs.train_tags }}
+        run: |
+          set -euo pipefail
+
+          amd64_play="$(jq -r '.play' /tmp/digests/amd64.json)"
+          arm64_play="$(jq -r '.play' /tmp/digests/arm64.json)"
+          amd64_train="$(jq -r '.train' /tmp/digests/amd64.json)"
+          arm64_train="$(jq -r '.train' /tmp/digests/arm64.json)"
+
+          for d in "${amd64_play}" "${arm64_play}" "${amd64_train}" "${arm64_train}"; do
+            if [[ ! "${d}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid per-arch digest '${d}'."
+              exit 1
+            fi
+          done
+
+          IFS=',' read -r -a play_tag_arr <<< "${PLAY_TAGS}"
+          play_tag_args=()
+          for t in "${play_tag_arr[@]}"; do
+            play_tag_args+=(-t "${t}")
+          done
+          docker buildx imagetools create \
+            "${play_tag_args[@]}" \
+            "${DOCKER_REPO}@${amd64_play}" \
+            "${DOCKER_REPO}@${arm64_play}"
+
+          IFS=',' read -r -a train_tag_arr <<< "${TRAIN_TAGS}"
+          train_tag_args=()
+          for t in "${train_tag_arr[@]}"; do
+            train_tag_args+=(-t "${t}")
+          done
+          docker buildx imagetools create \
+            "${train_tag_args[@]}" \
+            "${DOCKER_REPO}@${amd64_train}" \
+            "${DOCKER_REPO}@${arm64_train}"
+
+          first_play_tag="${play_tag_arr[0]}"
+          play_digest="sha256:$(docker buildx imagetools inspect "${first_play_tag}" --raw | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools inspect "${DOCKER_REPO}@${play_digest}" >/dev/null
+          echo "Published multi-arch play index ${DOCKER_REPO}@${play_digest} (${PLAY_TAGS})"
+          echo "play_digest=${play_digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Trigger Render deploy
-        if: steps.meta.outputs.should_deploy == 'true'
+        if: needs.meta.outputs.should_deploy == 'true'
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
           DOCKER_IMAGE_REPO: docker.io/${{ env.DOCKER_REPO }}
-          PLAY_DIGEST: ${{ steps.build_play.outputs.digest }}
+          PLAY_DIGEST: ${{ steps.manifests.outputs.play_digest }}
         run: |
           set -euo pipefail
 
