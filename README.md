@@ -51,6 +51,10 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
   (containerized Intel/Windows latency is not yet measured). Fan expansions (`Moon`, `Pathfinders`,
   `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`) were excluded from training — bots play
   them legally, but out-of-distribution.
+- **Weights and data on Hugging Face:** [chakibmed/areobot](https://huggingface.co/chakibmed/areobot)
+  (the Hard and Medium checkpoints) and
+  [chakibmed/areobot-selfplay-games](https://huggingface.co/datasets/chakibmed/areobot-selfplay-games)
+  (4,000 heuristic self-play games with every decision).
 
 ### Play against areobot with Docker
 

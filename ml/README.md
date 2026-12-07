@@ -3,6 +3,10 @@
 Training data and encoders for a small Terraforming Mars bot, built on the in-memory
 self-play harness in [src/server/harness](../src/server/harness).
 
+The released weights are on Hugging Face as [chakibmed/areobot](https://huggingface.co/chakibmed/areobot),
+and the first 4,000 heuristic games as
+[chakibmed/areobot-selfplay-games](https://huggingface.co/datasets/chakibmed/areobot-selfplay-games).
+
 ## Setup
 
 ```bash
