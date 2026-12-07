@@ -22,6 +22,10 @@
 This fork adds **areobot**, a self-contained reinforcement-learning bot that plays any seat named
 `areobot...` directly inside the Node.js game server (zero Python, zero GPU, zero external APIs).
 
+**Try it live:** [https://areobot.onrender.com/](https://areobot.onrender.com/) *(runs on Render's
+free tier — the first load after idle may take ~30–60 s while the server wakes up; for instant local
+play, use Docker below).*
+
 *Note: **areobot** is an independent open-source fork — not affiliated with `tfmbot.com`,
 FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
 
@@ -121,7 +125,9 @@ The board game is great and this repository highly recommends [purchasing it](ht
 [Join us over on Discord!](https://discord.gg/afeyggbN6Y).
 
 ## ⬤ I want to play!
-To play against **areobot**, run the local Docker container above (or host your own server).
+Try **areobot** live at [https://areobot.onrender.com/](https://areobot.onrender.com/) (Render free
+tier — may take ~30–60 s to wake from idle), or run the local Docker container above (or host your
+own server).
 
 There's also this excellent
 [YouTube playlist](https://youtube.com/playlist?list=PLCGE78n9vCqhhmRe9YCrRh2GLNMPB_3j1) focused on tutorials custom for this app.

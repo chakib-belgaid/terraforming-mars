@@ -23,6 +23,50 @@
 .start-screen-links {
   margin: 0 auto;
   padding-top: 50px;
+
+  // Align the 9 slices of planets.jpg (Mercury -> Pluto) continuously across
+  // whichever links are rendered, avoiding duplicate slices when bot actions appear.
+  > :nth-child(2) {
+    background-position: 0px -90px;
+  }
+
+  > :nth-child(3) {
+    background-position: 0px -180px;
+  }
+
+  > :nth-child(4) {
+    background-position: 0px -270px;
+  }
+
+  > :nth-child(5) {
+    background-position: 0px -360px;
+  }
+
+  > :nth-child(6) {
+    background-position: 0px -450px;
+  }
+
+  > :nth-child(7) {
+    background-position: 0px -540px;
+  }
+
+  > :nth-child(8) {
+    background-position: 0px -630px;
+  }
+
+  > :nth-child(9) {
+    background-position: 0px -720px;
+  }
+
+  > .start-screen-link:nth-child(n + 10) {
+    background-image: none;
+    background-color: rgba(0, 0, 0, 0.55);
+  }
+
+  > .start-screen-link--languages:nth-child(n + 10) {
+    background: none;
+    box-shadow: none;
+  }
 }
 
 .start-screen-link {
@@ -92,60 +136,15 @@
   font-size: 30px;
 }
 
-.start-screen-link--new-game {
-  background-position: 0px -90px;
-}
-
 .start-screen-link--add-bot {
-  background-position: 0px -90px;
-  filter: hue-rotate(35deg);
-
-  &:hover {
-    filter: hue-rotate(35deg) brightness(120%);
-  }
-
   &:focus-visible {
     outline: 3px solid #ffcc64;
     outline-offset: 2px;
   }
 }
 
-.start-screen-link--train-ai {
-  background-position: 0px -90px;
-  filter: hue-rotate(160deg);
-
-  &:hover {
-    filter: hue-rotate(160deg) brightness(120%);
-  }
-}
-
-.start-screen-link--how-to-play {
-  background-position: 0px -180px;
-}
-
-.start-screen-link--cards-list {
-  background-position: 0px -270px;
-}
-
-.start-screen-link--board-game {
-  background-position: 0px -360px;
-}
-
-.start-screen-link--about {
-  background-position: 0px -450px;
-}
-
-.start-screen-link--changelog {
-  background-position: 0px -540px;
-}
-
-.start-screen-link--chat {
-  background-position: 0px -630px;
-}
-
 .start-screen-link--languages {
   padding-top: 10px;
-  background-position: 0px -720px;
 }
 
 .start-screen-version-cont {
@@ -225,44 +224,42 @@
     white-space: nowrap;
   }
 
-  .start-screen-link--new-game {
-    background-position: 0 12.5%;
-  }
+  .start-screen-links {
+    > :nth-child(2) {
+      background-position: 0 12.5%;
+    }
 
-  .start-screen-link--add-bot {
-    background-position: 0 12.5%;
-  }
+    > :nth-child(3) {
+      background-position: 0 25%;
+    }
 
-  .start-screen-link--train-ai {
-    background-position: 0 12.5%;
-  }
+    > :nth-child(4) {
+      background-position: 0 37.5%;
+    }
 
-  .start-screen-link--how-to-play {
-    background-position: 0 25%;
-  }
+    > :nth-child(5) {
+      background-position: 0 50%;
+    }
 
-  .start-screen-link--cards-list {
-    background-position: 0 37.5%;
-  }
+    > :nth-child(6) {
+      background-position: 0 62.5%;
+    }
 
-  .start-screen-link--board-game {
-    background-position: 0 50%;
-  }
+    > :nth-child(7) {
+      background-position: 0 75%;
+    }
 
-  .start-screen-link--about {
-    background-position: 0 62.5%;
-  }
+    > :nth-child(8) {
+      background-position: 0 87.5%;
+    }
 
-  .start-screen-link--changelog {
-    background-position: 0 75%;
-  }
+    > :nth-child(9) {
+      background-position: 0 100%;
+    }
 
-  .start-screen-link--chat {
-    background-position: 0 87.5%;
-  }
-
-  .start-screen-link--languages {
-    background-position: center 100%;
+    > .start-screen-link--languages:nth-child(9) {
+      background-position: center 100%;
+    }
   }
 }
 
