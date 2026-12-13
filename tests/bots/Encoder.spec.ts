@@ -7,8 +7,9 @@ import {Units} from '@/common/Units';
 import {Payment} from '@/common/inputs/Payment';
 import {CardTable} from '@/server/bots/CardTable';
 import {
-  ADJACENT, AWARD_FEATURES, CHOICE_FEATURES, GLOBAL_FEATURES, MAX_HAND, MAX_PLAYERS, PLAYER_FEATURES, SPACE_BONUS,
-  SPACE_COORDS, TARGET, TILE_CITY,
+  ADJACENT, AWARD_FEATURES, AWARD_V4, AWARD_V4_STATE_OFFSET, BOARD_OFFSET, CHOICE_FEATURES, ENDGAME_OFFSET,
+  GLOBAL_FEATURES, MA_CONTEXT, MAP_SUMMARY_OFFSET, MAX_HAND, MAX_PLAYERS, PLAYER_FEATURES, SPACE_BONUS,
+  SPACE_COORDS, SPACE_TWO_HOP, TARGET, TILE_CITY,
   bucket, choiceSkeleton, encodeChoices, encodeDecision, encodeState, promptId, spaceIndex,
 } from '@/server/bots/Encoder';
 import {Observation, PublicPlayer} from '@/server/harness/Observation';
@@ -147,8 +148,160 @@ describe('Encoder', () => {
 
   it('matches Terra Cimmeria BoardName in its dedicated board slot rather than other', () => {
     const state = encodeState(TABLE, {...OBSERVATION, boardName: BoardName.TERRA_CIMMERIA});
-    const boardOneHot = Array.from(state.globals.data.slice(GLOBAL_FEATURES - 9));
+    const boardOneHot = Array.from(state.globals.data.slice(BOARD_OFFSET, BOARD_OFFSET + 9));
     expect(boardOneHot[6]).eq(1);
     expect(boardOneHot[8]).eq(0);
+  });
+
+  it('encodes v4 award tie fix, 2p/3p margins, categories, and opponent catch-up projection', () => {
+    const me: PublicPlayer = {
+      ...player('red'),
+      production: {...Units.EMPTY, heat: 1, energy: 0},
+    };
+    const opp1: PublicPlayer = {
+      ...player('blue'),
+      production: {...Units.EMPTY, heat: 5, energy: 2},
+    };
+    const opp2: PublicPlayer = {
+      ...player('green'),
+      production: {...Units.EMPTY, heat: 0, energy: 0},
+    };
+
+    // 2p tied 0-0 and 5-5 awards must NOT set is_leading = 1; strict lead must.
+    const obs2p: Observation = {
+      ...OBSERVATION,
+      players: [me, opp1],
+      awards: [
+        {name: 'Banker', fundedBy: undefined, scores: [0, 0]},
+        {name: 'Miner', fundedBy: undefined, scores: [5, 5]},
+        {name: 'Thermalist', fundedBy: undefined, scores: [12, 10]},
+      ],
+    };
+    const state2p = encodeState(TABLE, obs2p);
+    const af = state2p.award_features.data;
+
+    // 0-0 tie: is_leading = 0, relLead = 0, isTied = 1, is2p = 1, Banker category = PRODUCTION (1)
+    expect(af[MAX_PLAYERS + 1]).eq(0);
+    expect(af[AWARD_V4_STATE_OFFSET]).eq(0);
+    expect(af[AWARD_V4_STATE_OFFSET + 1]).eq(1);
+    expect(af[AWARD_V4_STATE_OFFSET + 2]).eq(1);
+    expect(af[AWARD_V4_STATE_OFFSET + 3]).eq(0);
+    expect(af[AWARD_V4_STATE_OFFSET + 9 + 1]).eq(1);
+
+    // 5-5 tie: is_leading = 0, isTied = 1, Miner category = STOCK (2)
+    const row1 = AWARD_FEATURES;
+    expect(af[row1 + MAX_PLAYERS + 1]).eq(0);
+    expect(af[row1 + AWARD_V4_STATE_OFFSET + 1]).eq(1);
+    expect(af[row1 + AWARD_V4_STATE_OFFSET + 9 + 2]).eq(1);
+
+    // Thermalist 12 vs 10: strictly leading now, but trailing heat+energy prod (1 vs 7) -> negative projectedLead
+    const row2 = 2 * AWARD_FEATURES;
+    expect(af[row2 + MAX_PLAYERS + 1]).eq(1);
+    expect(af[row2 + AWARD_V4_STATE_OFFSET]).eq(Math.fround(2 / 12));
+    expect(af[row2 + AWARD_V4_STATE_OFFSET + 1]).eq(0);
+    expect(af[row2 + AWARD_V4_STATE_OFFSET + 7]).lessThan(0);
+    expect(af[row2 + AWARD_V4_STATE_OFFSET + 8]).eq(0);
+
+    // 3p award choice: is2p = 0, secondPlaceMargin = 8 - 6 = +2, milestone tie still keeps lead >= 0
+    const obs3p: Observation = {
+      ...OBSERVATION,
+      players: [me, opp1, opp2],
+      milestones: [{name: 'Mayor', claimedBy: undefined, scores: [3, 3, 1], canClaim: true}],
+      awards: [{name: 'Thermalist', fundedBy: undefined, scores: [8, 10, 6]}],
+      awardFundingCost: 8,
+    };
+    const choices: ReadonlyArray<ChoiceView> = [
+      {label: 'Claim a milestone > Mayor', response: {type: 'option'}},
+      {label: 'Fund an award (8 M€) > Thermalist', response: {type: 'option'}},
+    ];
+    const encoded = encodeDecision(TABLE, {prompt: 'Take your next action', choices, observation: obs3p});
+    const num = encoded.choice_numeric.data;
+    // Claim milestone tie keeps is_leading = 1
+    expect(num[MA_CONTEXT + 4]).eq(1);
+    // Fund award trailing 8 vs [10, 6]: is_leading = 0, is2p = 0, secondPlaceMargin = +2/20, STOCK category = 1
+    const c1 = CHOICE_FEATURES;
+    expect(num[c1 + MA_CONTEXT + 4]).eq(0);
+    expect(num[c1 + AWARD_V4 + 1]).eq(0);
+    expect(num[c1 + AWARD_V4 + 2]).eq(0);
+    expect(num[c1 + AWARD_V4 + 3]).eq(Math.fround(2 / 20));
+    expect(num[c1 + AWARD_V4 + 5]).lessThan(0);
+    expect(num[c1 + AWARD_V4 + 6]).lessThan(0);
+    expect(num[c1 + AWARD_V4 + 8 + 2]).eq(1);
+  });
+
+  it('encodes v4 mapSummary, space twoHop, and endgame hand-vs-budget features', () => {
+    // Missing mapSummary defaults cleanly to zeros
+    const withoutMap = encodeState(TABLE, OBSERVATION).globals.data;
+    expect(Array.from(withoutMap.slice(MAP_SUMMARY_OFFSET, MAP_SUMMARY_OFFSET + 11))).deep.eq(new Array(11).fill(0));
+
+    // Populated mapSummary and final-gen hoarding hand (9 cards vs 1 card)
+    const hoardingPlayer: PublicPlayer = {
+      ...player('red'),
+      handSize: 9,
+      stock: {...Units.EMPTY, megacredits: 10},
+      production: {...Units.EMPTY, megacredits: 0},
+    };
+    const leanPlayer: PublicPlayer = {
+      ...hoardingPlayer,
+      handSize: 1,
+    };
+    const baseFinal: Observation = {
+      ...OBSERVATION,
+      generation: 10,
+      temperature: 8,
+      oxygen: 14,
+      oceans: 9,
+      mapSummary: {
+        emptyLand: 20, totalLand: 50, legalCityCount: 15, bestCityAdjGreenery: 3, citySpots2PlusGreenery: 4,
+        bestCityAdjEmpty: 5, bestCityAdjOcean: 2, openSlotsMyCities: 6, openSlotsOppCities: 9,
+        bestGreeneryNetCityVp: 2, myCityVp: 8, bestOppCityVp: 4,
+      },
+    };
+    const gHoard = encodeState(TABLE, {...baseFinal, players: [hoardingPlayer, player('blue')]}).globals.data;
+    const gLean = encodeState(TABLE, {...baseFinal, players: [leanPlayer, player('blue')]}).globals.data;
+
+    expect(gHoard[MAP_SUMMARY_OFFSET]).eq(Math.fround(20 / 50));
+    expect(gHoard[MAP_SUMMARY_OFFSET + 1]).eq(Math.fround(15 / 50));
+    expect(gHoard[MAP_SUMMARY_OFFSET + 2]).eq(Math.fround(3 / 6));
+    expect(gHoard[MAP_SUMMARY_OFFSET + 8]).eq(Math.fround(2 / 3));
+    expect(gHoard[MAP_SUMMARY_OFFSET + 9]).eq(Math.fround(8 / 20));
+    // Final gen: estGensLeftP = 0 -> isFinalGen = 1, isNearEndgame = 1, is2pGame = 1
+    expect(gHoard[ENDGAME_OFFSET]).eq(0);
+    expect(gHoard[ENDGAME_OFFSET + 1]).eq(1);
+    expect(gHoard[ENDGAME_OFFSET + 2]).eq(1);
+    expect(gHoard[ENDGAME_OFFSET + 3]).eq(1);
+    // Hoarding hand spikes handToBudget and excessHand compared to lean hand
+    expect(gHoard[ENDGAME_OFFSET + 5]).greaterThan(gLean[ENDGAME_OFFSET + 5]);
+    expect(gHoard[ENDGAME_OFFSET + 6]).greaterThan(gLean[ENDGAME_OFFSET + 6]);
+
+    // Empty-player guard (e.g. blank ONNX trace observation) stays finite and zero
+    const gEmpty = encodeState(TABLE, {...OBSERVATION, players: []}).globals.data;
+    expect(gEmpty[ENDGAME_OFFSET + 3]).eq(0);
+    expect(gEmpty[ENDGAME_OFFSET + 4]).eq(0);
+    expect(gEmpty[ENDGAME_OFFSET + 5]).eq(0);
+    expect(gEmpty[ENDGAME_OFFSET + 6]).eq(0);
+
+    // Space twoHop features in choice_numeric
+    const spaces = {'05': {
+      type: 'land', bonus: [],
+      adjacent: {ocean: 0, greenery: 1, city: 0, otherTile: 0, mine: 0, opponents: 0, emptyLand: 4},
+      twoHop: {
+        isLegalCity: 1 as const,
+        adjLegalCitySpots: 3,
+        adjBlockedHighVpCitySpots: 1,
+        adjCityBlockedByMine: 2,
+        twoHopMyCity: 2,
+        twoHopOppCity: 1,
+        twoHopGreenery: 4,
+      },
+    }};
+    const num = encodeChoices(TABLE, [{label: 'space 05', response: {type: 'space', spaceId: '05'}}], {spaces}).numeric.data;
+    expect(num[SPACE_TWO_HOP]).eq(1);
+    expect(num[SPACE_TWO_HOP + 1]).eq(Math.fround(3 / 6));
+    expect(num[SPACE_TWO_HOP + 2]).eq(Math.fround(1 / 6));
+    expect(num[SPACE_TWO_HOP + 3]).eq(Math.fround(2 / 6));
+    expect(num[SPACE_TWO_HOP + 4]).eq(Math.fround(2 / 6));
+    expect(num[SPACE_TWO_HOP + 5]).eq(Math.fround(1 / 6));
+    expect(num[SPACE_TWO_HOP + 6]).eq(Math.fround(4 / 12));
   });
 });

@@ -10,6 +10,7 @@ import {SelectInitialCards} from '@/server/inputs/SelectInitialCards';
 import {SeededRandom} from '@/common/utils/Random';
 
 const MODEL = path.join('ml', 'models', 'v2-ppo-val');
+const V3_MODEL = path.join('ml', 'models', 'v3-ppo-pilot-i6');
 
 /* A model that counts the answers and failures of `inner`. */
 class Counting implements IModel {
@@ -84,6 +85,19 @@ describe('Model', () => {
     expect(bot.getWaitingFor()).is.undefined;
     expect(bot.pickedCorporationCard).is.not.undefined;
     expect(human.getWaitingFor()).instanceOf(SelectInitialCards);
+  });
+
+  it('scores v4-encoded decisions cleanly with v2 and v3 ONNX models via trailing slicing', async () => {
+    const dirs = [MODEL, V3_MODEL].filter((dir) => fs.existsSync(path.join(dir, 'model.onnx')));
+    expect(dirs.length).is.greaterThan(0);
+    for (const dir of dirs) {
+      const {game, bot} = newGame(`compat-${path.basename(dir)}`);
+      const model = new Counting(new OnnxModel(dir));
+      await new BotDriver(model).play(game);
+      expect(model.failures, dir).eq(0);
+      expect(model.answers, dir).is.greaterThan(0);
+      expect(bot.pickedCorporationCard, dir).is.not.undefined;
+    }
   });
 
   it('falls back to the heuristic when the model cannot load', async () => {

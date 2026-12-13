@@ -57,6 +57,31 @@ PAYMENT_KEYS = (
     "spireScience", "seeds", "auroraiData", "graphene", "kuiperAsteroids",
 )
 
+AWARD_CATEGORIES = (
+    "TILE", "PRODUCTION", "STOCK", "TAGS", "CARDS_AND_VP", "RESOURCES_ON_CARDS",
+)
+AWARD_CATEGORY_INDEX: dict[str, int] = {
+    # TILE (0)
+    "Landlord": 0, "Cultivator": 0, "Desert Settler": 0, "Estate Dealer": 0, "Cosmic Settler": 0,
+    "Constructor": 0, "Entrepreneur": 0, "Founder": 0, "Highlander": 0, "Landscaper": 0,
+    "Lunar Magnate": 0, "Metropolist": 0, "Rugged": 0, "Suburbian": 0, "Tourist": 0,
+    "Urbanist": 0, "Excavator": 0,
+    # PRODUCTION (1)
+    "Banker": 1, "Blacksmith": 1, "Botanist": 1, "Manufacturer": 1, "Mogul": 1, "Naturalist": 1,
+    # STOCK (2)
+    "Thermalist": 2, "Miner": 2, "Industrialist": 2, "Visionary": 2, "Collector": 2,
+    # TAGS (3)
+    "Scientist": 3, "Space Baron": 3, "Contractor": 3, "Venuphile": 3, "Biologist": 3,
+    "Curator": 3, "Electrician": 3, "Full Moon": 3, "Investor": 3, "Kingpin": 3,
+    "Physicist": 3, "Traveller": 3, "Voyager": 3,
+    # CARDS_AND_VP (4)
+    "Benefactor": 4, "Celebrity": 4, "Magnate": 4, "A. Engineer": 4, "A. Manufacturer": 4,
+    "Administrator": 4, "Forecaster": 4, "Incorporator": 4, "Innovator": 4, "Politician": 4,
+    "Promoter": 4, "T. Politician": 4, "Warmonger": 4,
+    # RESOURCES_ON_CARDS (5)
+    "Excentric": 5, "Zoologist": 5, "A. Zoologist": 5,
+}
+
 TILE_NONE, TILE_GREENERY, TILE_OCEAN, TILE_CITY, TILE_OTHER = range(5)
 
 
@@ -116,20 +141,137 @@ def _lead(scores: Sequence[float]) -> float:
     return mine - best_other
 
 
-GLOBAL_FEATURES = (
-    7 + 7 + len(EXPANSIONS) + len(PHASES) + (len(PARTIES) + 1) + (len(PARTIES) + 1) + (MAX_PLAYERS + 2)
-    + 6 + (len(BOARDS) + 1)
+BOARD_OFFSET = (
+    7 + 7 + len(EXPANSIONS) + len(PHASES) + (len(PARTIES) + 1) + (len(PARTIES) + 1) + (MAX_PLAYERS + 2) + 6
 )
-PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 7 + 6
+MAP_SUMMARY_OFFSET = BOARD_OFFSET + (len(BOARDS) + 1)
+ENDGAME_OFFSET = MAP_SUMMARY_OFFSET + 11
+GLOBAL_FEATURES = ENDGAME_OFFSET + 7
+PLAYER_FEATURES = 2 + 2 * len(UNITS) + 2 + len(TAGS) + 7 + 6 + 3
 MILESTONE_FEATURES = MAX_PLAYERS + 3
-AWARD_FEATURES = MAX_PLAYERS + 3
+AWARD_V4_STATE_OFFSET = MAX_PLAYERS + 3
+AWARD_FEATURES = AWARD_V4_STATE_OFFSET + 9 + len(AWARD_CATEGORIES)
 COLONY_FEATURES = MAX_PLAYERS + 4
 PARTY_FEATURES = 9
 
 
-def _player_features(player: Mapping[str, Any], is_first: bool, vp_diff: float) -> list[float]:
+def _estimate_gens_left_by_players(obs: Mapping[str, Any]) -> float:
+    if not obs or "temperature" not in obs:
+        return 0.0
+    max_temp = obs.get("maxTemperature", 8)
+    max_ox = obs.get("maxOxygen", 14)
+    max_oc = obs.get("maxOceans", 9)
+    steps_left_temp = max(0.0, (max_temp - obs["temperature"]) / 2.0)
+    steps_left_ox = max(0.0, float(max_ox - obs["oxygen"]))
+    steps_left_oc = max(0.0, float(max_oc - obs["oceans"]))
+    total_steps_left = steps_left_temp + steps_left_ox + steps_left_oc
+    if total_steps_left == 0.0:
+        return 0.0
+    total_max_steps = (max_temp + 30) / 2.0 + max_ox + max_oc
+    steps_done = max(0.0, total_max_steps - total_steps_left)
+    n_players = max(len(obs.get("players") or ()), 1)
+    rate = max(float(2 * n_players), steps_done / max(obs["generation"] - 1, 1))
+    return min(15.0, max(1.0, float(math.ceil(total_steps_left / rate))))
+
+
+def _award_growth_rate(award_name: str, player: Mapping[str, Any]) -> float:
+    prod = player["production"]
+    income = max(0.0, float(player["terraformRating"] + prod["megacredits"]))
+    play_velocity = min(4.0, income / 20.0 + min(float(player["handSize"]), 8.0) * 0.15)
+    if award_name == "Thermalist":
+        return max(0.0, float(prod["heat"])) + max(0.0, float(prod["energy"]))
+    if award_name == "Miner":
+        return max(0.0, float(prod["steel"])) + max(0.0, float(prod["titanium"]))
+    if award_name == "Industrialist":
+        return max(0.0, float(prod["steel"])) + max(0.0, float(prod["energy"]))
+    if award_name == "Cultivator":
+        return max(0.0, float(prod["plants"])) / 8.0
+    if award_name == "Excentric":
+        return float(
+            (player.get("animalTargets") or 0)
+            + (player.get("microbeTargets") or 0)
+            + (player.get("floaterTargets") or 0)
+        )
+    if award_name == "Zoologist":
+        return float(player.get("animalTargets") or 0)
+    if award_name == "A. Zoologist":
+        return float((player.get("animalTargets") or 0) + (player.get("microbeTargets") or 0))
+    if award_name == "Benefactor":
+        return 1.5 + max(0.0, float(prod["plants"])) / 8.0 + max(0.0, float(prod["heat"] + prod["energy"])) / 8.0
+    if award_name == "Banker":
+        return income / 25.0
+    if award_name == "Visionary":
+        return min(4.0, income / 15.0)
+    cat = AWARD_CATEGORY_INDEX.get(award_name)
+    if cat == 0:
+        return max(0.0, float(prod["plants"])) / 8.0 + income / 25.0
+    if cat == 1:
+        return income / 30.0
+    return play_velocity * 0.5
+
+
+def _award_v4_stats(
+    award_name: str,
+    scores: Sequence[float],
+    players: Sequence[Mapping[str, Any]],
+    colors: Sequence[str],
+    est_gens_left_p: float,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    my_score = float(scores[0])
+    opp_scores = sorted((float(s) for s in scores[1:]), reverse=True)
+    best_opp = opp_scores[0] if opp_scores else 0.0
+    lead = my_score - best_opp
+    n_players = len(players) if players else (len(colors) if colors else len(scores))
+    is_2p = 1.0 if n_players == 2 else 0.0
+    denom_score = max(abs(my_score), abs(best_opp), 1.0)
+    rel_lead = lead / denom_score
+    is_tied = 1.0 if lead == 0.0 else 0.0
+    second_place_margin = (my_score - opp_scores[1]) if (n_players >= 3 and len(opp_scores) >= 2) else 0.0
+    denom_gens = max(est_gens_left_p, 1.0)
+    lead_per_gen_left = max(-2.0, min(2.0, lead / (denom_gens * 10.0)))
+    my_rate = 0.0
+    opp_max_rate = 0.0
+    if players:
+        my_rate = _award_growth_rate(award_name, players[0])
+        if len(players) > 1:
+            opp_max_rate = max(_award_growth_rate(award_name, p) for p in players[1:])
+    projected_lead = lead + (my_rate - opp_max_rate) * est_gens_left_p
+    is_projected_leading = 1.0 if projected_lead > 0.0 else 0.0
+    return (
+        rel_lead,
+        is_tied,
+        is_2p,
+        second_place_margin,
+        lead_per_gen_left,
+        my_rate,
+        opp_max_rate,
+        projected_lead,
+        is_projected_leading,
+    )
+
+
+def _player_budget_stats(player: Mapping[str, Any], est_gens_left_p: float) -> tuple[float, float, float, float, float]:
+    stock = player["stock"]
+    prod = player["production"]
+    purchasing_power = (
+        max(0.0, float(stock["megacredits"]))
+        + max(0.0, float(stock["steel"])) * float(player["steelValue"])
+        + max(0.0, float(stock["titanium"])) * float(player["titaniumValue"])
+    )
+    income_per_gen = max(0.0, float(player["terraformRating"] + prod["megacredits"]))
+    est_remaining_mc = purchasing_power + income_per_gen * est_gens_left_p
+    denom_gens = max(est_gens_left_p, 1.0)
+    hand_size = float(player["handSize"])
+    hand_per_gen_left = hand_size / (denom_gens * 10.0)
+    hand_to_budget = min(5.0, (hand_size * 12.0) / max(est_remaining_mc, 12.0))
+    excess_hand = max(0.0, hand_size - max(1.0, est_gens_left_p * 2.0)) / 10.0
+    return purchasing_power, est_remaining_mc, hand_per_gen_left, hand_to_budget, excess_hand
+
+
+def _player_features(player: Mapping[str, Any], is_first: bool, vp_diff: float, est_gens_left_p: float) -> list[float]:
     stock = player["stock"]
     production = player["production"]
+    purchasing_power, est_remaining_mc, hand_per_gen_left, _, _ = _player_budget_stats(player, est_gens_left_p)
     return [
         player["terraformRating"] / 50,
         player["victoryPoints"] / 100,
@@ -152,6 +294,10 @@ def _player_features(player: Mapping[str, Any], is_first: bool, vp_diff: float) 
         (player.get("microbeTargets") or 0) / 4,
         (player.get("floaterTargets") or 0) / 4,
         vp_diff / 50,
+        # v4 appended endgame hand/budget features.
+        hand_per_gen_left,
+        est_remaining_mc / 200.0,
+        purchasing_power / 100.0,
     ]
 
 
@@ -208,6 +354,31 @@ class StateEncoder:
         progress_frac = (steps_done / total_max_steps) if total_max_steps > 0 else 1.0
         rate = max(4.0, steps_done / max(obs["generation"] - 1, 1))
         est_gens_left = min(15.0, max(1.0, float(math.ceil(total_steps_left / rate))))
+        est_gens_left_p = _estimate_gens_left_by_players(obs)
+        ms = obs.get("mapSummary")
+        if ms is None:
+            map_summary_vec = [0.0] * 11
+        else:
+            total_land = ms["totalLand"]
+            map_summary_vec = [
+                (ms["emptyLand"] / total_land) if total_land > 0 else 0.0,
+                ms["legalCityCount"] / 50.0,
+                ms["bestCityAdjGreenery"] / 6.0,
+                ms["citySpots2PlusGreenery"] / 10.0,
+                ms["bestCityAdjEmpty"] / 6.0,
+                ms["bestCityAdjOcean"] / 6.0,
+                ms["openSlotsMyCities"] / 15.0,
+                ms["openSlotsOppCities"] / 15.0,
+                ms["bestGreeneryNetCityVp"] / 3.0,
+                ms["myCityVp"] / 20.0,
+                ms["bestOppCityVp"] / 20.0,
+            ]
+        if players:
+            _, _, obs_hand_per_gen, obs_hand_to_budget, obs_excess_hand = _player_budget_stats(
+                players[0], est_gens_left_p,
+            )
+        else:
+            obs_hand_per_gen = obs_hand_to_budget = obs_excess_hand = 0.0
 
         globals_ = np.asarray([
             obs["generation"] / 20,
@@ -239,6 +410,15 @@ class StateEncoder:
             progress_frac,
             est_gens_left / 15,
             *_one_hot_with_other(obs.get("boardName"), BOARDS),
+            # v4 appended open-map opportunity summary and endgame pace / hand-vs-budget features.
+            *map_summary_vec,
+            est_gens_left_p / 15.0,
+            1.0 if est_gens_left_p == 0.0 else 0.0,
+            1.0 if est_gens_left_p <= 2.0 else 0.0,
+            1.0 if len(obs["players"]) == 2 else 0.0,
+            obs_hand_per_gen,
+            obs_hand_to_budget,
+            obs_excess_hand,
         ], dtype=np.float32)
 
         player_features = np.zeros((MAX_PLAYERS, PLAYER_FEATURES), dtype=np.float32)
@@ -249,7 +429,7 @@ class StateEncoder:
             other_vps = [p["victoryPoints"] for j, p in enumerate(players) if j != i]
             vp_diff = float(player["victoryPoints"] - max(other_vps)) if other_vps else 0.0
             player_features[i] = _player_features(
-                player, first_player is not None and player["color"] == first_player, vp_diff,
+                player, first_player is not None and player["color"] == first_player, vp_diff, est_gens_left_p,
             )
             for j, card in enumerate(player["tableau"][:MAX_TABLEAU]):
                 tableau[i, j] = self.cards.id(card["name"])
@@ -284,6 +464,7 @@ class StateEncoder:
         awards = np.zeros(MAX_MILESTONES, dtype=np.int16)
         award_owner = np.zeros(MAX_MILESTONES, dtype=np.int8)
         award_features = np.zeros((MAX_MILESTONES, AWARD_FEATURES), dtype=np.float32)
+        colors = [p["color"] for p in players]
         for i, award in enumerate(obs["awards"][:MAX_MILESTONES]):
             awards[i] = bucket(award["name"], NAME_BUCKETS)
             award_owner[i] = owner(award.get("fundedBy"))
@@ -292,7 +473,23 @@ class StateEncoder:
                 award_features[i, :len(scores)] = np.asarray(scores, dtype=np.float32) / 20
                 lead = _lead(scores)
                 award_features[i, MAX_PLAYERS] = np.float32(lead) / np.float32(20)
-                award_features[i, MAX_PLAYERS + 1] = 1.0 if lead >= 0 else 0.0
+                award_features[i, MAX_PLAYERS + 1] = 1.0 if lead > 0 else 0.0
+                (
+                    rel_lead, is_tied, is_2p, second_place_margin, lead_per_gen_left,
+                    my_rate, opp_max_rate, projected_lead, is_projected_leading,
+                ) = _award_v4_stats(award["name"], scores, players, colors, est_gens_left_p)
+                award_features[i, AWARD_V4_STATE_OFFSET] = rel_lead
+                award_features[i, AWARD_V4_STATE_OFFSET + 1] = is_tied
+                award_features[i, AWARD_V4_STATE_OFFSET + 2] = is_2p
+                award_features[i, AWARD_V4_STATE_OFFSET + 3] = second_place_margin / 20.0
+                award_features[i, AWARD_V4_STATE_OFFSET + 4] = lead_per_gen_left
+                award_features[i, AWARD_V4_STATE_OFFSET + 5] = my_rate / 10.0
+                award_features[i, AWARD_V4_STATE_OFFSET + 6] = opp_max_rate / 10.0
+                award_features[i, AWARD_V4_STATE_OFFSET + 7] = projected_lead / 20.0
+                award_features[i, AWARD_V4_STATE_OFFSET + 8] = is_projected_leading
+            cat_idx = AWARD_CATEGORY_INDEX.get(award["name"])
+            if cat_idx is not None:
+                award_features[i, AWARD_V4_STATE_OFFSET + 9 + cat_idx] = 1.0
             award_features[i, MAX_PLAYERS + 2] = 1.0 if award.get("fundedBy") is not None else 0.0
 
         colonies = np.zeros(MAX_COLONIES, dtype=np.int16)
@@ -386,7 +583,9 @@ _PARTY = _ADJACENCY + len(ADJACENCY)  # 6 party one-hot + 5 live party stats
 _COLONY = _PARTY + len(PARTIES) + 5  # has_colony, track/6, traded, my_colonies/3, opp_colonies/3
 _MA_CONTEXT = _COLONY + 5  # is_claim_milestone, is_fund_award, my_score/20, my_lead/20, is_leading, cost/20
 _ACTION_CTX = _MA_CONTEXT + 6  # is_play_card, is_draft_pick, is_buy_card, is_blue_action, is_pass_or_end, draft_pack_size
-CHOICE_FEATURES = _ACTION_CTX + 6
+_SPACE_TWO_HOP = _ACTION_CTX + 6  # isLegalCity, adjLegalCitySpots/6, adjBlockedHighVpCitySpots/6, adjCityBlockedByMine/6, twoHopMyCity/6, twoHopOppCity/6, twoHopGreenery/12
+_AWARD_V4 = _SPACE_TWO_HOP + 7  # relLead, isTied, is2p, secondPlaceMargin/20, leadPerGenLeft, rateDiff/10, projectedLead/20, isProjectedLeading, category[6]
+CHOICE_FEATURES = _AWARD_V4 + 8 + len(AWARD_CATEGORIES)
 
 
 def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
@@ -394,6 +593,8 @@ def decision_context(decision: Mapping[str, Any]) -> dict[str, Any]:
     observation = decision.get("observation") or {}
     return {
         "colors": [p["color"] for p in observation.get("players", [])],
+        "players": observation.get("players") or [],
+        "estGensLeftP": _estimate_gens_left_by_players(observation),
         "spaces": decision.get("spaces") or {},
         "milestones": observation.get("milestones") or [],
         "awards": observation.get("awards") or [],
@@ -465,6 +666,8 @@ class ChoiceEncoder:
         """Encodes `choices`; `context` (see `decision_context`) adds targets, space, colony, party and MA facts."""
         ctx = context or {}
         colors = list(ctx.get("colors", []))
+        context_players = list(ctx.get("players") or [])[:MAX_PLAYERS]
+        est_gens_left_p = float(ctx.get("estGensLeftP") or 0.0)
         spaces = ctx.get("spaces", {})
         milestones_by_name = {m["name"]: m for m in ctx.get("milestones") or []}
         awards_by_name = {a["name"]: a for a in ctx.get("awards") or []}
@@ -572,12 +775,27 @@ class ChoiceEncoder:
                 a_info = awards_by_name.get(a_name)
                 row[_MA_CONTEXT + 1] = 1.0
                 if a_info is not None:
-                    scores = a_info.get("scores") or []
+                    scores = (a_info.get("scores") or [])[:MAX_PLAYERS]
                     if scores:
                         lead = _lead(scores)
                         row[_MA_CONTEXT + 2] = np.float32(scores[0]) / np.float32(20)
                         row[_MA_CONTEXT + 3] = np.float32(lead) / np.float32(20)
-                        row[_MA_CONTEXT + 4] = 1.0 if lead >= 0 else 0.0
+                        row[_MA_CONTEXT + 4] = 1.0 if lead > 0 else 0.0
+                        (
+                            rel_lead, is_tied, is_2p, second_place_margin, lead_per_gen_left,
+                            my_rate, opp_max_rate, projected_lead, is_projected_leading,
+                        ) = _award_v4_stats(a_name, scores, context_players, colors, est_gens_left_p)
+                        row[_AWARD_V4] = rel_lead
+                        row[_AWARD_V4 + 1] = is_tied
+                        row[_AWARD_V4 + 2] = is_2p
+                        row[_AWARD_V4 + 3] = second_place_margin / 20.0
+                        row[_AWARD_V4 + 4] = lead_per_gen_left
+                        row[_AWARD_V4 + 5] = (my_rate - opp_max_rate) / 10.0
+                        row[_AWARD_V4 + 6] = projected_lead / 20.0
+                        row[_AWARD_V4 + 7] = is_projected_leading
+                cat_idx = AWARD_CATEGORY_INDEX.get(a_name)
+                if cat_idx is not None:
+                    row[_AWARD_V4 + 8 + cat_idx] = 1.0
                 cost = float(meta["amount"]) if meta.get("amount") is not None else funding_cost
                 row[_MA_CONTEXT + 5] = np.float32(cost) / np.float32(20)
 
@@ -619,6 +837,15 @@ class ChoiceEncoder:
         adj = facts["adjacent"]
         for j, key in enumerate(ADJACENCY):
             row[_ADJACENCY + j] = adj.get(key, 0) / 6
+        two_hop = facts.get("twoHop")
+        if two_hop is not None:
+            row[_SPACE_TWO_HOP] = float(two_hop["isLegalCity"])
+            row[_SPACE_TWO_HOP + 1] = two_hop["adjLegalCitySpots"] / 6.0
+            row[_SPACE_TWO_HOP + 2] = two_hop["adjBlockedHighVpCitySpots"] / 6.0
+            row[_SPACE_TWO_HOP + 3] = two_hop["adjCityBlockedByMine"] / 6.0
+            row[_SPACE_TWO_HOP + 4] = two_hop["twoHopMyCity"] / 6.0
+            row[_SPACE_TWO_HOP + 5] = two_hop["twoHopOppCity"] / 6.0
+            row[_SPACE_TWO_HOP + 6] = two_hop["twoHopGreenery"] / 12.0
 
     @staticmethod
     def _party_facts(
