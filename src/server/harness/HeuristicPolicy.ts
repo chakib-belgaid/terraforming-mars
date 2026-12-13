@@ -71,6 +71,16 @@ export type HeuristicWeights = {
 
 export const DEFAULT_WEIGHTS: HeuristicWeights = {tempo: 6, leaderTempo: 6};
 
+/** Deterministic TR-rusher preset: pushes global parameters hard, minimizes card hoarding and slow engine accrual. */
+export const RUSH_WEIGHTS: HeuristicWeights = {
+  tempo: 14,
+  leaderTempo: 10,
+  accrual: 4,
+  standardProject: 0,
+  cardDrawValue: 1.8,
+  awardMinProgress: 0.45,
+};
+
 /** Engine-building heuristic preset: keeps solid tempo while prioritizing card draw, discounts, triggers, and patient award timing. */
 export const ENGINE_WEIGHTS: HeuristicWeights = {
   tempo: 6,

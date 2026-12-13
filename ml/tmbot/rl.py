@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from tmbot.cards import CardTable, refresh_cards
 from tmbot.dataset import build
@@ -37,7 +37,10 @@ from tmbot.play import EVAL_SEED, evaluate
 from tmbot.train import train
 
 SELFPLAY_SEED = 10_000_000
-OPPONENTS = ("self", "heuristic", "heuristic:4")
+OPPONENTS = ("self", "heuristic", "heuristic:4", "rush")
+V4_SIZE_WEIGHTS: dict[int, float] = {2: 1.0, 3: 1.8, 4: 2.0, 5: 1.4}
+V4_DRAFT_WEIGHT = 1.6
+DEFAULT_V2_ANCHOR = REPO_ROOT / "ml" / "models" / "v2-ppo-val"
 ITER_DIR_RE = re.compile(r"^iter-(\d+)$")
 
 
@@ -56,6 +59,26 @@ def _size_weight(size: int) -> float:
     return 1.0 + 0.4 * max(0, size - 2)
 
 
+def parse_size_weights(text: str) -> dict[int, float]:
+    """Parses comma-separated `players:weight` pairs such as `2:1.0,3:1.8,4:2.0,5:1.4`."""
+    weights: dict[int, float] = {}
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        k, v = part.split(":", 1)
+        weights[int(k.strip())] = float(v.strip())
+    return weights
+
+
+def _has_onnx_opponent(opponents: Sequence[str], target: Path) -> bool:
+    target_resolved = target.resolve()
+    for opp in opponents:
+        if opp.startswith("onnx:") and Path(opp[len("onnx:"):]).resolve() == target_resolved:
+            return True
+    return False
+
+
 def plan_rollout_jobs(
     games: int,
     workers: int,
@@ -64,13 +87,15 @@ def plan_rollout_jobs(
     players: Sequence[int] = (2,),
     draft: bool = False,
     draft_mix: bool = False,
+    draft_weight: float = 1.0,
+    size_weights: Mapping[int, float] | None = None,
 ) -> list[RolloutJob]:
     """Allocates `games` cleanly across every `(players, opponent, draft)` cell with balanced quotas.
 
-    - Scales larger tables up by `_size_weight(size)` to balance decision counts across 2p..5p.
-    - Under `draft_mix=True`, every `(players, opponent)` cell gets both draft and no-draft with
-      counts differing by at most 1 game (when `games` covers all cells), independent of `workers`
-      or opponent-list parity.
+    - Scales table sizes by `size_weights` (falling back to `_size_weight(size)` for unlisted sizes)
+      and multiplies draft cells by `draft_weight`.
+    - Under `draft_mix=True` with default `draft_weight=1.0` and `size_weights=None`, preserves exact
+      50/50 quotas per `(players, opponent)` cell (differing by at most 1 game).
     - When fewer cells exist than `workers`, subdivides the largest cells so all workers stay busy.
     """
     if games <= 0:
@@ -96,7 +121,11 @@ def plan_rollout_jobs(
         selected = small_cells[:games]
     else:
         selected = cells
-        weights = [_size_weight(size) for size, _, _ in selected]
+        weights = [
+            (size_weights.get(size, _size_weight(size)) if size_weights is not None else _size_weight(size))
+            * (draft_weight if d else 1.0)
+            for size, _, d in selected
+        ]
         total_w = sum(weights)
         rem = games - len(selected)
         exact = [rem * w / total_w for w in weights]
@@ -155,11 +184,15 @@ def _opponent_label(opponent: str) -> str:
 
 def generate(model_dir: Path, out_dir: Path, games: int, workers: int, first_seed: int, temperature: float,
              opponents: Sequence[str] = OPPONENTS, expansions: str = "corpera", players: Sequence[int] = (2,),
-             draft: bool = False, boards: Sequence[str] = ("tharsis",), draft_mix: bool = False) -> list[Path]:
+             draft: bool = False, boards: Sequence[str] = ("tharsis",), draft_mix: bool = False,
+             draft_weight: float = 1.0, size_weights: Mapping[int, float] | None = None) -> list[Path]:
     """Plays `games` games across a pool of up to `workers` processes with balanced `(players, opponent, draft)`
     quotas, with the games taking `boards` in turn; returns the logs in deterministic seed order."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    jobs = plan_rollout_jobs(games, workers, first_seed, opponents, players, draft, draft_mix)
+    jobs = plan_rollout_jobs(
+        games, workers, first_seed, opponents, players, draft, draft_mix,
+        draft_weight=draft_weight, size_weights=size_weights,
+    )
     summary = rollout_coverage_summary(jobs)
     print(f"rollout plan: {summary}", flush=True)
 
@@ -267,7 +300,12 @@ def _evaluate_parallel(
             raise RuntimeError(f"evaluation worker failed:\n{err}")
         # Take the last JSON line (harness may write summary lines to stdout/stderr).
         metrics = json.loads([line for line in out.splitlines() if line.strip()][-1])
-        prefix = "vs_start_" if suffix.startswith("vs_start_") else ""
+        if suffix.startswith("vs_start_"):
+            prefix = "vs_start_"
+        elif suffix.startswith("vs_v2_"):
+            prefix = "vs_v2_"
+        else:
+            prefix = ""
         tail = suffix[len(prefix):]
         for key, value in metrics.items():
             results[f"{prefix}{key}{tail}"] = value
@@ -294,16 +332,18 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         extra_opponents: Sequence[str] = (), draft_mix: bool = False,
         resume: bool = False, refresh_cards_on_init: bool = False,
         eval_seed: int = EVAL_SEED, rotate_eval_seeds: bool = False,
-        amp: bool = True) -> list[dict[str, Any]]:
-    """Runs the loop. With `league`, earlier checkpoints (plus the start anchor and any
-    `extra_opponents`) join the opponents, and each new model is also scored head to head against
-    the run's starting model.
+        amp: bool = True, include_rush: bool = True, v2_anchor: Path | None = None,
+        draft_weight: float = 1.0, size_weights: Mapping[int, float] | None = None) -> list[dict[str, Any]]:
+    """Runs the loop. With `league`, earlier checkpoints (plus the start anchor, optional `v2_anchor`,
+    and any `extra_opponents`) join the opponents, and each new model is also scored head to head
+    against the run's starting model (and `v2_anchor` when present).
 
     Refuses to overwrite an existing `out` directory unless `resume=True`, in which case training
     continues from the highest completed `iter-NN` checkpoint and recovers prior shard dirs.
     """
     fine_tune = trainer(backend)
     out = Path(out)
+    valid_v2_anchor = Path(v2_anchor) if (v2_anchor is not None and (Path(v2_anchor) / "model.onnx").exists()) else None
     history_path = out / "history.jsonl"
     completed = discover_completed_iterations(out)
 
@@ -359,12 +399,16 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
             "players": list(players),
             "draft": draft,
             "draft_mix": draft_mix,
+            "draft_weight": draft_weight,
+            "size_weights": {str(k): v for k, v in size_weights.items()} if size_weights is not None else None,
             "boards": list(boards),
             "backend": backend,
             "amp": amp if backend == "torch" else False,
             "ppo_clip": ppo_clip,
             "entropy_coef": entropy_coef,
             "value_replay": value_replay,
+            "include_rush": include_rush,
+            "v2_anchor": str(valid_v2_anchor) if valid_v2_anchor is not None else None,
             "extra_opponents": list(extra_opponents),
             "refresh_cards_on_init": refresh_cards_on_init,
             "cards_sha256": _sha256(start / "cards.json"),
@@ -386,7 +430,7 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
         if work.exists():
             # Clean any partial work directory from a previous interrupted attempt at this iteration.
             shutil.rmtree(work)
-        opponents: list[str] = [*OPPONENTS, *extra_opponents]
+        opponents: list[str] = [o for o in OPPONENTS if include_rush or o != "rush"] + list(extra_opponents)
         if league:
             # Restrict strictly to checkpoints strictly earlier than `current` (iter-00 .. iter-{iteration-2})
             # so resumed runs never pull stale higher-numbered checkpoints into the league.
@@ -396,10 +440,18 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
                 if (out / f"iter-{i:02d}" / "model.safetensors").exists()
             ]
             past = ([start] + [p for p in all_past[-2:] if p != start]) if all_past else [start]
-            opponents = ["self", "heuristic", *extra_opponents, *(f"model:{p}" for p in past)]
+            opponents = [
+                "self",
+                "heuristic",
+                *(["rush"] if include_rush else []),
+                *extra_opponents,
+                *(f"model:{p}" for p in past),
+            ]
+            if valid_v2_anchor is not None and not _has_onnx_opponent(extra_opponents, valid_v2_anchor):
+                opponents.append(f"onnx:{valid_v2_anchor}")
         logs = generate(current, work / "raw", games, workers,
                         seed + iteration * 1_000_000, temperature, opponents, expansions, players, draft, boards,
-                        draft_mix=draft_mix)
+                        draft_mix=draft_mix, draft_weight=draft_weight, size_weights=size_weights)
         cards = CardTable.load(current / "cards.json")
         shards = work / "shards"
         build(logs, shards, cards, lam=lam, lam_long=lam_long)
@@ -435,6 +487,11 @@ def run(init: Path, out: Path, iterations: int, games: int, workers: int, epochs
                 (size, f"model:{start}", "vs_start_" + ("" if len(players) == 1 else f"_{size}p"))
                 for size in players
             )
+            if valid_v2_anchor is not None:
+                jobs.extend(
+                    (size, f"onnx:{valid_v2_anchor}", "vs_v2_" + ("" if len(players) == 1 else f"_{size}p"))
+                    for size in players
+                )
         metrics = _evaluate_parallel(nxt, eval_games, jobs, **table)
         record: dict[str, Any] = {
             "iteration": iteration,
@@ -486,6 +543,16 @@ def main() -> None:
                         help="players per game in self-play and evaluation, or several sizes, e.g. 3,4,5")
     parser.add_argument("--draft", action="store_true", help="use the draft variant in self-play and evaluation")
     parser.add_argument("--draft-mix", action="store_true", help="balance draft and no-draft across every (size, opponent)")
+    parser.add_argument("--draft-weight", type=float, default=V4_DRAFT_WEIGHT,
+                        help="relative rollout weight for draft games under --draft-mix (default: 1.6)")
+    parser.add_argument("--size-weights", default="2:1.0,3:1.8,4:2.0,5:1.4",
+                        help="comma-separated player-count rollout weights (default: 2:1.0,3:1.8,4:2.0,5:1.4)")
+    parser.add_argument("--rush", action=argparse.BooleanOptionalAction, default=True,
+                        help="include deterministic TR-rusher opponent in self-play pool (default: enabled)")
+    parser.add_argument("--v2-anchor", type=Path, default=None,
+                        help="ONNX anchor model directory for --league self-play and vs_v2 eval")
+    parser.add_argument("--no-v2-anchor", action="store_true",
+                        help="disable the default v2 ONNX anchor in --league mode")
     parser.add_argument("--boards", type=lambda text: tuple(b.strip() for b in text.split(",")), default=("tharsis",),
                         help='boards for self-play and evaluation, e.g. "tharsis,amazonis planitia"')
     parser.add_argument("--league", action="store_true",
@@ -500,12 +567,22 @@ def main() -> None:
     args = parser.parse_args()
     extra = tuple(s.strip() for s in args.extra_opponents.split(",") if s.strip())
     lam_long = args.lam_long if args.lam_long > 0 else None
+    size_weights = parse_size_weights(args.size_weights) if args.size_weights else None
+    if args.no_v2_anchor:
+        v2_anchor = None
+    elif args.v2_anchor is not None:
+        v2_anchor = args.v2_anchor
+    elif args.league and (DEFAULT_V2_ANCHOR / "model.onnx").exists():
+        v2_anchor = DEFAULT_V2_ANCHOR
+    else:
+        v2_anchor = None
     run(args.init, args.out, args.iterations, args.games, args.workers, args.epochs, args.lr, args.beta,
         args.temperature, args.eval_games, args.seed, args.lam, args.normalize, args.league, args.expansions,
         args.players, args.draft, args.boards, args.backend, args.ppo_clip, args.entropy, args.value_replay,
         args.batch_size, lam_long=lam_long, extra_opponents=extra, draft_mix=args.draft_mix,
         resume=args.resume, refresh_cards_on_init=args.refresh_cards, eval_seed=args.eval_seed,
-        rotate_eval_seeds=args.rotate_eval_seeds, amp=args.amp)
+        rotate_eval_seeds=args.rotate_eval_seeds, amp=args.amp, include_rush=args.rush,
+        v2_anchor=v2_anchor, draft_weight=args.draft_weight, size_weights=size_weights)
 
 
 if __name__ == "__main__":
