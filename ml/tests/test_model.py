@@ -140,3 +140,56 @@ def test_save_and_load_round_trip(tmp_path):
     batch = to_mx(make_batch())
     np.testing.assert_allclose(np.array(model(batch)[0]), np.array(loaded(batch)[0]), rtol=1e-5)
     assert len(cards) == len(TABLE)
+
+
+def test_board_mem_per_tile_attention_affects_logits_not_value():
+    """Per-tile board_mem tokens in choice_memory must influence policy logits while forward_value stays exact."""
+    mx.random.seed(7)
+    model = make_model()
+    obs_a = {
+        **OBSERVATION,
+        "board": [
+            {"space": "05", "tile": "CITY", "owner": "red", "x": 1, "y": 1},
+            {"space": "25", "tile": "GREENERY", "owner": "blue", "x": 6, "y": 5},
+        ],
+    }
+    obs_b = {
+        **OBSERVATION,
+        "board": [
+            {"space": "05", "tile": "CITY", "owner": "red", "x": 1, "y": 1},
+            {"space": "40", "tile": "GREENERY", "owner": "blue", "x": 3, "y": 7},
+        ],
+    }
+
+    def run_obs(obs):
+        state = StateEncoder(TABLE).encode(obs)
+        choices = ChoiceEncoder(TABLE).encode(CHOICES)
+        b = {f"state_{k}": v[None] for k, v in state.items()}
+        b.update({f"choice_{k}": v[None] for k, v in choices.items()})
+        b["choice_mask"] = np.ones((1, len(CHOICES)), dtype=np.float32)
+        b["prompt"] = np.asarray([prompt_id("Take your next action")], dtype=np.int16)
+        mb = to_mx(b)
+        logits, value = model(mb)
+        state_only = {k: v for k, v in mb.items() if k.startswith("state_") or k == "prompt"}
+        fast_value = model.forward_value(state_only)
+        np.testing.assert_allclose(np.array(fast_value), np.array(value), atol=1e-6)
+        return np.array(logits), np.array(value)
+
+    logits_a, _ = run_obs(obs_a)
+    logits_b, _ = run_obs(obs_b)
+    assert not np.allclose(logits_a, logits_b, atol=1e-5)
+
+    # Specifically verify board_mem_proj alone changes policy logits while leaving forward_value identical.
+    state = StateEncoder(TABLE).encode(obs_a)
+    choices = ChoiceEncoder(TABLE).encode(CHOICES)
+    b = {f"state_{k}": v[None] for k, v in state.items()}
+    b.update({f"choice_{k}": v[None] for k, v in choices.items()})
+    b["choice_mask"] = np.ones((1, len(CHOICES)), dtype=np.float32)
+    b["prompt"] = np.asarray([prompt_id("Take your next action")], dtype=np.int16)
+    mb = to_mx(b)
+    base_logits, base_val = model(mb)
+    model.state_encoder.board_mem_proj.weight = model.state_encoder.board_mem_proj.weight * 2.0
+    mx.eval(model.parameters())
+    new_logits, new_val = model(mb)
+    assert not np.allclose(np.array(new_logits), np.array(base_logits), atol=1e-5)
+    np.testing.assert_allclose(np.array(new_val), np.array(base_val), atol=1e-6)

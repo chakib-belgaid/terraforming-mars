@@ -1,4 +1,4 @@
-"""`PolicyValueNet v3` in PyTorch, reading and writing the same model directories as the MLX version.
+"""`PolicyValueNet v4` (per-card + per-tile cross-attention memory) in PyTorch, reading and writing the same model directories as MLX.
 
 A model directory holds `model.safetensors`, `config.json` and `cards.json`. Every parameter name
 and shape matches `tmbot.model`, so a model trained by either backend plays, serves, self-plays,
@@ -175,7 +175,7 @@ class MultiQueryPool(nn.Module):
 
 
 class StateEncoder(nn.Module):
-    """Produces contextualized state entities `[B, M, d]` and full per-card choice memory `[B, M+C_mem, d]`."""
+    """Produces contextualized state entities `[B, M, d]` and full per-card + per-tile choice memory."""
 
     def __init__(self, config: ModelConfig, cards: CardEncoder) -> None:
         super().__init__()
@@ -200,14 +200,16 @@ class StateEncoder(nn.Module):
         self.my_tab_summary = MultiQueryPool(d, 4)
         self.opp_tab_summary = MultiQueryPool(d, 2)
 
-        # Per-card projections for lossless choice-to-card cross-attention memory.
-        self.mem_role = Embedding(3, d)
+        # Per-card and per-tile projections for lossless choice cross-attention memory.
+        self.mem_role = Embedding(4, d)
         self.hand_mem_proj = nn.Linear(d, d)
         self.hand_mem_norm = nn.LayerNorm(d)
         self.my_tab_mem_proj = nn.Linear(d, d)
         self.my_tab_mem_norm = nn.LayerNorm(d)
         self.pending_mem_proj = nn.Linear(d, d)
         self.pending_mem_norm = nn.LayerNorm(d)
+        self.board_mem_proj = nn.Linear(64, d)
+        self.board_mem_norm = nn.LayerNorm(d)
 
         self.tile = Embedding(TILE_TOKENS, 32)
         self.board_item = nn.Linear(34, 64)
@@ -235,10 +237,12 @@ class StateEncoder(nn.Module):
         self.register_buffer("role_hand", torch.tensor([0], dtype=torch.long), persistent=False)
         self.register_buffer("role_my_tab", torch.tensor([1], dtype=torch.long), persistent=False)
         self.register_buffer("role_pending", torch.tensor([2], dtype=torch.long), persistent=False)
+        self.register_buffer("role_board", torch.tensor([3], dtype=torch.long), persistent=False)
 
     def _encode_core(
         self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
     ) -> tuple[
+        torch.Tensor, torch.Tensor,
         torch.Tensor, torch.Tensor,
         torch.Tensor, torch.Tensor,
         torch.Tensor, torch.Tensor,
@@ -325,28 +329,39 @@ class StateEncoder(nn.Module):
         for block in self.blocks:
             entities = block(entities, entity_mask)
         entities = self.final_norm(entities)
-        return entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask
+        return (
+            entities, entity_mask,
+            hand_emb, hand_mask,
+            my_tab_h, my_tab_mask,
+            pending_emb, pending_mask,
+            tile_h, occupied,
+        )
 
     def encode_entities(
         self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encodes state entities without building per-card choice-attention memory."""
+        """Encodes state entities without building per-card/per-tile choice-attention memory."""
         entities, entity_mask, *_ = self._encode_core(s, prompt)
         return entities, entity_mask
 
     def forward(
         self, s: Mapping[str, torch.Tensor], prompt: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask = (
-            self._encode_core(s, prompt)
-        )
+        (
+            entities, entity_mask,
+            hand_emb, hand_mask,
+            my_tab_h, my_tab_mask,
+            pending_emb, pending_mask,
+            tile_h, occupied,
+        ) = self._encode_core(s, prompt)
 
         hand_mem = self.hand_mem_norm(self.hand_mem_proj(hand_emb) + self.mem_role(self.role_hand).unsqueeze(0))
         my_tab_mem = self.my_tab_mem_norm(self.my_tab_mem_proj(my_tab_h) + self.mem_role(self.role_my_tab).unsqueeze(0))
         pending_mem = self.pending_mem_norm(self.pending_mem_proj(pending_emb) + self.mem_role(self.role_pending).unsqueeze(0))
+        board_mem = self.board_mem_norm(self.board_mem_proj(tile_h) + self.mem_role(self.role_board).unsqueeze(0))
 
-        choice_memory = torch.cat([entities, hand_mem, my_tab_mem, pending_mem], dim=1)
-        choice_memory_mask = torch.cat([entity_mask, hand_mask, my_tab_mask, pending_mask], dim=1)
+        choice_memory = torch.cat([entities, hand_mem, my_tab_mem, pending_mem, board_mem], dim=1)
+        choice_memory_mask = torch.cat([entity_mask, hand_mask, my_tab_mask, pending_mask, occupied], dim=1)
         return entities, entity_mask, choice_memory, choice_memory_mask
 
 

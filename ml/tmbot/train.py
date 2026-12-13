@@ -93,6 +93,7 @@ def _prune_value_only_grads(grads: Mapping[str, Any]) -> Any:
                 "state_encoder.hand_mem_",
                 "state_encoder.my_tab_mem_",
                 "state_encoder.pending_mem_",
+                "state_encoder.board_mem_",
             ))
         )
     ]

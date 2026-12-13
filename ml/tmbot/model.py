@@ -1,12 +1,13 @@
-"""Entity-attention + per-card cross-attention policy-and-value network in MLX (`PolicyValueNet v3`).
+"""Entity-attention + per-card & per-tile cross-attention policy-and-value network in MLX (`PolicyValueNet v4`).
 
 State entities (global context, hand/preludes/pending cards, board summary with board-agnostic
 coordinates, players with nonlinear attention-pooled tableaus, individual milestones, individual
 awards, individual colonies, Turmoil parties, and multi-query hand/tableau summary tokens) are
 encoded as separate tokens and processed by Pre-LN Transformer blocks. Choices cross-attend to all
 contextualized state entities PLUS every individual card in hand, my tableau (with resources and
-tapped state), and pending multi-step picks, and self-attend across competing choices before
-scoring. A 3-output value head predicts win logit, VP margin / 20, and normalized placement logit.
+tapped state), pending multi-step picks, and every occupied board tile (`board_mem`), and
+self-attend across competing choices before scoring. A 3-output value head predicts win logit,
+VP margin / 20, and normalized placement logit.
 """
 
 from __future__ import annotations
@@ -183,7 +184,7 @@ class MultiQueryPool(nn.Module):
 
 
 class StateEncoder(nn.Module):
-    """Produces contextualized state entities `[B, M, d]` and full per-card choice memory `[B, M+C_mem, d]`."""
+    """Produces contextualized state entities `[B, M, d]` and full per-card + per-tile choice memory."""
 
     def __init__(self, config: ModelConfig, cards: CardEncoder) -> None:
         super().__init__()
@@ -209,14 +210,16 @@ class StateEncoder(nn.Module):
         self.my_tab_summary = MultiQueryPool(d, 4)
         self.opp_tab_summary = MultiQueryPool(d, 2)
 
-        # Per-card projections for lossless choice-to-card cross-attention memory.
-        self.mem_role = nn.Embedding(3, d)
+        # Per-card and per-tile projections for lossless choice cross-attention memory.
+        self.mem_role = nn.Embedding(4, d)
         self.hand_mem_proj = nn.Linear(d, d)
         self.hand_mem_norm = nn.LayerNorm(d)
         self.my_tab_mem_proj = nn.Linear(d, d)
         self.my_tab_mem_norm = nn.LayerNorm(d)
         self.pending_mem_proj = nn.Linear(d, d)
         self.pending_mem_norm = nn.LayerNorm(d)
+        self.board_mem_proj = nn.Linear(64, d)
+        self.board_mem_norm = nn.LayerNorm(d)
 
         # Nonlinear tile+owner+board-agnostic-coords binding before mean+max pooling.
         self.tile = nn.Embedding(TILE_TOKENS, 32)
@@ -245,11 +248,16 @@ class StateEncoder(nn.Module):
         self._role_hand = mx.array([0], dtype=mx.int32)
         self._role_my_tab = mx.array([1], dtype=mx.int32)
         self._role_pending = mx.array([2], dtype=mx.int32)
-        mx.eval(self._is_self_ids, self._party_ids, self._role_hand, self._role_my_tab, self._role_pending)
+        self._role_board = mx.array([3], dtype=mx.int32)
+        mx.eval(
+            self._is_self_ids, self._party_ids,
+            self._role_hand, self._role_my_tab, self._role_pending, self._role_board,
+        )
 
     def _encode_core(
         self, s: Mapping[str, mx.array], prompt: mx.array,
     ) -> tuple[
+        mx.array, mx.array,
         mx.array, mx.array,
         mx.array, mx.array,
         mx.array, mx.array,
@@ -336,28 +344,39 @@ class StateEncoder(nn.Module):
         for block in self.blocks:
             entities = block(entities, entity_mask)
         entities = self.final_norm(entities)
-        return entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask
+        return (
+            entities, entity_mask,
+            hand_emb, hand_mask,
+            my_tab_h, my_tab_mask,
+            pending_emb, pending_mask,
+            tile_h, occupied,
+        )
 
     def encode_entities(
         self, s: Mapping[str, mx.array], prompt: mx.array,
     ) -> tuple[mx.array, mx.array]:
-        """Encodes state entities without building per-card choice-attention memory."""
+        """Encodes state entities without building per-card/per-tile choice-attention memory."""
         entities, entity_mask, *_ = self._encode_core(s, prompt)
         return entities, entity_mask
 
     def __call__(
         self, s: Mapping[str, mx.array], prompt: mx.array,
     ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
-        entities, entity_mask, hand_emb, hand_mask, my_tab_h, my_tab_mask, pending_emb, pending_mask = (
-            self._encode_core(s, prompt)
-        )
+        (
+            entities, entity_mask,
+            hand_emb, hand_mask,
+            my_tab_h, my_tab_mask,
+            pending_emb, pending_mask,
+            tile_h, occupied,
+        ) = self._encode_core(s, prompt)
 
         hand_mem = self.hand_mem_norm(self.hand_mem_proj(hand_emb) + self.mem_role(self._role_hand)[None, :, :])
         my_tab_mem = self.my_tab_mem_norm(self.my_tab_mem_proj(my_tab_h) + self.mem_role(self._role_my_tab)[None, :, :])
         pending_mem = self.pending_mem_norm(self.pending_mem_proj(pending_emb) + self.mem_role(self._role_pending)[None, :, :])
+        board_mem = self.board_mem_norm(self.board_mem_proj(tile_h) + self.mem_role(self._role_board)[None, :, :])
 
-        choice_memory = mx.concatenate([entities, hand_mem, my_tab_mem, pending_mem], axis=1)
-        choice_memory_mask = mx.concatenate([entity_mask, hand_mask, my_tab_mask, pending_mask], axis=1)
+        choice_memory = mx.concatenate([entities, hand_mem, my_tab_mem, pending_mem, board_mem], axis=1)
+        choice_memory_mask = mx.concatenate([entity_mask, hand_mask, my_tab_mask, pending_mask, occupied], axis=1)
         return entities, entity_mask, choice_memory, choice_memory_mask
 
 
