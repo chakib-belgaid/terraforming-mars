@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO="${AREOBOT_REPO:-chakib-belgaid/terraforming-mars}"
-TAG="${AREOBOT_RELEASE_TAG:-areobot-v3-pilot-i6}"
+TAG="${AREOBOT_RELEASE_TAG:-models-v4-ppo-i8}"
 FROM_DIR=""
 
 while [[ $# -gt 0 ]]; do
@@ -35,7 +35,7 @@ cd "${ROOT_DIR}"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/areobot-fetch.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
-mkdir -p "${TMP_DIR}/ml/models/v3-ppo-pilot-i6" "${TMP_DIR}/ml/models/v2-ppo-val"
+mkdir -p "${TMP_DIR}/ml/models/v4-ppo-i8" "${TMP_DIR}/ml/models/v3-ppo-pilot-i6"
 cp ml/MODEL_CHECKSUMS.sha256 "${TMP_DIR}/ml/MODEL_CHECKSUMS.sha256"
 
 fetch_asset() {
@@ -51,10 +51,10 @@ fetch_asset() {
   fi
 }
 
+fetch_asset "v4-ppo-i8-model.onnx"       "ml/models/v4-ppo-i8/model.onnx"
+fetch_asset "v4-ppo-i8-cards.json"       "ml/models/v4-ppo-i8/cards.json"
 fetch_asset "v3-ppo-pilot-i6-model.onnx" "ml/models/v3-ppo-pilot-i6/model.onnx"
 fetch_asset "v3-ppo-pilot-i6-cards.json" "ml/models/v3-ppo-pilot-i6/cards.json"
-fetch_asset "v2-ppo-val-model.onnx"      "ml/models/v2-ppo-val/model.onnx"
-fetch_asset "v2-ppo-val-cards.json"      "ml/models/v2-ppo-val/cards.json"
 
 echo "Verifying SHA-256 checksums against ml/MODEL_CHECKSUMS.sha256..."
 (
@@ -66,9 +66,9 @@ echo "Verifying SHA-256 checksums against ml/MODEL_CHECKSUMS.sha256..."
   fi
 )
 
-mkdir -p ml/models/v3-ppo-pilot-i6 ml/models/v2-ppo-val
+mkdir -p ml/models/v4-ppo-i8 ml/models/v3-ppo-pilot-i6
+mv "${TMP_DIR}/ml/models/v4-ppo-i8/model.onnx"       "ml/models/v4-ppo-i8/model.onnx"
+mv "${TMP_DIR}/ml/models/v4-ppo-i8/cards.json"       "ml/models/v4-ppo-i8/cards.json"
 mv "${TMP_DIR}/ml/models/v3-ppo-pilot-i6/model.onnx" "ml/models/v3-ppo-pilot-i6/model.onnx"
 mv "${TMP_DIR}/ml/models/v3-ppo-pilot-i6/cards.json" "ml/models/v3-ppo-pilot-i6/cards.json"
-mv "${TMP_DIR}/ml/models/v2-ppo-val/model.onnx"      "ml/models/v2-ppo-val/model.onnx"
-mv "${TMP_DIR}/ml/models/v2-ppo-val/cards.json"      "ml/models/v2-ppo-val/cards.json"
 echo "All model files verified and installed."

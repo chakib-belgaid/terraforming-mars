@@ -14,12 +14,12 @@ on:
       image_tag:
         description: 'Version tag for Docker Hub (produces :<tag> and :<tag>-train)'
         required: false
-        default: 'v3-pilot-i6'
+        default: 'v4-ppo-i8'
         type: string
       release_tag:
         description: 'GitHub release tag holding the model assets'
         required: false
-        default: 'areobot-v3-pilot-i6'
+        default: 'models-v4-ppo-i8'
         type: string
       push:
         description: 'Push multi-arch images to Docker Hub'
@@ -41,8 +41,8 @@ concurrency:
 
 env:
   DOCKER_REPO: chakibmed/areobot
-  DEFAULT_IMAGE_TAG: v3-pilot-i6
-  DEFAULT_RELEASE_TAG: areobot-v3-pilot-i6
+  DEFAULT_IMAGE_TAG: v4-ppo-i8
+  DEFAULT_RELEASE_TAG: models-v4-ppo-i8
 
 jobs:
   meta:

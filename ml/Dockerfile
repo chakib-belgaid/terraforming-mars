@@ -1,20 +1,20 @@
 # The game server with areobot playing the seats named "areobot...", in one image, without Python.
 #
 # Dual-target Dockerfile:
-#   - `play` (default): zero-recording local server (`chakibmed/areobot:v3-pilot-i6` / `:latest`)
+#   - `play` (default): zero-recording local server (`chakibmed/areobot:v4-ppo-i8` / `:latest`)
 #   - `train`: adds opt-in human move recording via TMBOT_RECORD, with zero bot move suggestions
-#     (`chakibmed/areobot:v3-pilot-i6-train` / `:train`)
+#     (`chakibmed/areobot:v4-ppo-i8-train` / `:train`)
 #
-# Build from the repository root (copies Hard from ml/models/v3-ppo-pilot-i6 and Medium from
-# ml/models/v2-ppo-val; Easy uses the built-in heuristic):
+# Build from the repository root (copies Hard from ml/models/v4-ppo-i8 and Medium from
+# ml/models/v3-ppo-pilot-i6; Easy uses the built-in heuristic):
 #   ./ml/scripts/fetch_models.sh
-#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
-#   docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
+#   docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8 .
+#   docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8-train .
 # SOURCE_VERSION is the version the interface shows: the build context has no .git to read it from.
 # To ship another model, set MODEL / MEDIUM_MODEL and let ml/Dockerfile.dockerignore through its files.
 ARG NODE_VERSION=26-trixie-slim
-ARG MODEL=v3-ppo-pilot-i6
-ARG MEDIUM_MODEL=v2-ppo-val
+ARG MODEL=v4-ppo-i8
+ARG MEDIUM_MODEL=v3-ppo-pilot-i6
 ARG SOURCE_VERSION=unknown
 
 # The server and web client compile to JavaScript, the same on every platform.
