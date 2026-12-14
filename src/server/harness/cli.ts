@@ -8,7 +8,7 @@ import {installHarnessEnvironment} from './Environment';
 import {ExpansionMix} from './ExpansionMix';
 import {GameResult, runGame} from './GameRunner';
 import {FirstChoicePolicy, IPolicy, RandomPolicy} from './Policy';
-import {DEFAULT_WEIGHTS, ENGINE_WEIGHTS, HeuristicPolicy} from './HeuristicPolicy';
+import {DEFAULT_WEIGHTS, ENGINE_WEIGHTS, HeuristicPolicy, RUSH_WEIGHTS} from './HeuristicPolicy';
 import {StdioConnection, StdioPolicy} from './StdioPolicy';
 
 const USAGE = `Plays Terraforming Mars games in memory for bots and self-play.
@@ -17,8 +17,9 @@ Usage: npx tsx src/server/harness/cli.ts [options]
 
   --games N         Games to play (default 1)
   --seed N          Seed of the first game; game i uses seed + i (default 1)
-  --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE or stdio
-                    (default random,random). NOISE adds up to that many M€ of jitter per choice.
+  --seats LIST      One policy per seat: random, first, heuristic, heuristic:NOISE, engine, rush,
+                    rush:NOISE or stdio (default random,random). NOISE adds up to that many M€ of
+                    jitter per choice.
   --expansions LIST Expansions besides the base game, e.g. corpera,prelude (default corpera).
                     A name ending in ? is on in about half the games, as the seed decides, e.g.
                     "corpera,prelude,venus?,colonies?".
@@ -101,6 +102,7 @@ async function main() {
       case 'first': return new FirstChoicePolicy();
       case 'heuristic': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0));
       case 'engine': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0), ENGINE_WEIGHTS);
+      case 'rush': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0), RUSH_WEIGHTS);
       case 'custom': return new HeuristicPolicy(seed * 31 + seat, Number(parameter ?? 0), {...DEFAULT_WEIGHTS, ...JSON.parse(process.env.TMBOT_WEIGHTS ?? '{}')});
       case 'stdio':
         if (connection === undefined) {

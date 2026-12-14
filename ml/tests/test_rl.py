@@ -8,7 +8,10 @@ import pytest
 from tmbot.cards import CardTable, refresh_cards
 from tmbot.dataset import DecisionDataset, build, gae, samples
 from tmbot.model import ModelConfig, PolicyValueNet, save
-from tmbot.rl import discover_completed_iterations, plan_rollout_jobs, rollout_coverage_summary, run
+from tmbot.rl import (
+    DEFAULT_V2_ANCHOR, V4_DRAFT_WEIGHT, V4_SIZE_WEIGHTS,
+    discover_completed_iterations, parse_size_weights, plan_rollout_jobs, rollout_coverage_summary, run,
+)
 from tmbot.selfplay import play, sample_choice
 from tmbot.train import awr_weights, train
 
@@ -376,10 +379,13 @@ def test_mlx_value_replay_step_does_not_mutate_policy_only_weights():
                 "state_encoder.hand_mem_",
                 "state_encoder.my_tab_mem_",
                 "state_encoder.pending_mem_",
+                "state_encoder.board_mem_",
             ))
         )
         if is_policy_only:
             np.testing.assert_array_equal(after[key], before[key], err_msg=f"policy-only param {key} mutated")
+    # Confirm board_mem weights were actually present and checked.
+    assert any(k.startswith("state_encoder.board_mem_") for k in before)
     # Shared CardEncoder weights must still update and remain identical across both views.
     assert not np.array_equal(
         after["choice_encoder.cards.project.weight"], before["choice_encoder.cards.project.weight"],
@@ -392,3 +398,152 @@ def test_mlx_value_replay_step_does_not_mutate_policy_only_weights():
 def to_mx_helper(batch):
     from tmbot.model import to_mx
     return to_mx(batch)
+
+
+def test_rollout_plan_v4_size_and_draft_weights():
+    opponents = ("self", "heuristic", "rush", "model:iter-00", "onnx:v2-ppo-val")
+    jobs = plan_rollout_jobs(
+        games=1400,
+        workers=20,
+        first_seed=500,
+        opponents=opponents,
+        players=(2, 3, 4, 5),
+        draft_mix=True,
+        draft_weight=V4_DRAFT_WEIGHT,
+        size_weights=V4_SIZE_WEIGHTS,
+    )
+    assert sum(j.games for j in jobs) == 1400
+    cursor = 500
+    for job in jobs:
+        assert job.seed == cursor
+        cursor += job.games
+    assert cursor == 500 + 1400
+
+    counts: dict[tuple[int, str, bool], int] = {}
+    for job in jobs:
+        key = (job.players, job.opponent, job.draft)
+        counts[key] = counts.get(key, 0) + job.games
+    for s in (2, 3, 4, 5):
+        for o in opponents:
+            assert counts.get((s, o, True), 0) >= 1
+            assert counts.get((s, o, False), 0) >= 1
+            assert counts[(s, o, True)] > counts[(s, o, False)]
+
+    draft_3p_4p = sum(j.games for j in jobs if j.draft and j.players in (3, 4))
+    assert draft_3p_4p / 1400 > 0.35
+
+    # Unlisted sizes in a partial size_weights dict must fall back to _size_weight without KeyError.
+    partial_jobs = plan_rollout_jobs(
+        games=20, workers=4, first_seed=1, opponents=("self",), players=(1, 2, 3),
+        draft_mix=True, draft_weight=1.5, size_weights={3: 2.0},
+    )
+    assert sum(j.games for j in partial_jobs) == 20
+    assert parse_size_weights("2:1.0,3:1.8,4:2.0,5:1.4") == V4_SIZE_WEIGHTS
+
+
+def test_rush_opponent_plays_valid_games(tiny_model, tmp_path):
+    log = tmp_path / "rush.jsonl.gz"
+    assert play(tiny_model, 2, 7_400_000, "rush", log, players=3, draft=True) == 2
+    rows = list(samples([log]))
+    assert len(rows) > 50
+
+
+def test_evaluate_parallel_preserves_vs_v2_and_league_wiring(monkeypatch, tmp_path):
+    import json
+    from tmbot import rl
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def communicate(self):
+            return json.dumps(self._payload) + "\n", ""
+
+    payloads = [
+        {"games": 20.0, "win_rate": 0.65, "margin": 8.0, "abandoned": 0.0},
+        {"games": 20.0, "win_rate": 0.55, "margin": 2.0, "abandoned": 0.0},
+        {"games": 20.0, "win_rate": 0.60, "margin": 5.0, "abandoned": 1.0},
+    ]
+    it = iter(payloads)
+    monkeypatch.setattr(rl.subprocess, "Popen", lambda *a, **kw: FakeProc(next(it)))
+
+    metrics = rl._evaluate_parallel(
+        tmp_path,
+        10,
+        [
+            (3, "heuristic", "_3p"),
+            (3, "model:start", "vs_start__3p"),
+            (3, "onnx:v2", "vs_v2__3p"),
+        ],
+    )
+    assert metrics["vs_v2_win_rate_3p"] == 0.60
+    assert metrics["vs_v2_margin_3p"] == 5.0
+    assert metrics["vs_v2_abandoned_3p"] == 1.0
+
+    # Verify league opponent deduplication and include_rush gating via mocked run().
+    fake_init = tmp_path / "init"
+    fake_init.mkdir()
+    (fake_init / "model.safetensors").write_bytes(b"0")
+    (fake_init / "config.json").write_text("{}")
+    (fake_init / "cards.json").write_text("[]")
+    fake_v2 = tmp_path / "v2"
+    fake_v2.mkdir()
+    (fake_v2 / "model.onnx").write_bytes(b"0")
+
+    seen_opponents: list[list[str]] = []
+    seen_eval_jobs: list[list[tuple[int, str, str]]] = []
+
+    def fake_generate(_model, out_dir, _games, _workers, _seed, _temp, opponents, *_a, **_kw):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        seen_opponents.append(list(opponents))
+        return []
+
+    def fake_build(_logs, shards, _cards, **_kw):
+        shards.mkdir(parents=True, exist_ok=True)
+
+    def fake_train(_shards, nxt, **_kw):
+        nxt.mkdir(parents=True, exist_ok=True)
+        (nxt / "model.safetensors").write_bytes(b"0")
+        (nxt / "config.json").write_text("{}")
+        (nxt / "cards.json").write_text("[]")
+        return {"accuracy": 0.5, "win_accuracy": 0.6, "ppo_kl": 0.001}
+
+    def fake_eval_parallel(_model, _games, jobs, **_kw):
+        seen_eval_jobs.append(list(jobs))
+        return {"win_rate": 0.5, "vs_start_win_rate": 0.5, "vs_v2_win_rate": 0.5}
+
+    monkeypatch.setattr(rl, "generate", fake_generate)
+    monkeypatch.setattr(rl, "build", fake_build)
+    monkeypatch.setattr(rl, "CardTable", type("CT", (), {"load": staticmethod(lambda _p: None)}))
+    monkeypatch.setattr(rl, "trainer", lambda _b: fake_train)
+    monkeypatch.setattr(rl, "evaluate_tables", lambda *_a, **_kw: {"win_rate": 0.5})
+    monkeypatch.setattr(rl, "_evaluate_parallel", fake_eval_parallel)
+
+    # 1. League with v2_anchor + non-normalized duplicate extra_opponents + include_rush=True
+    dup_v2 = f"onnx:{fake_v2 / '..' / 'v2'}"
+    out1 = tmp_path / "out1"
+    rl.run(
+        init=fake_init, out=out1, iterations=1, games=4, workers=1, epochs=1, learning_rate=1e-4,
+        beta=1.0, temperature=1.0, eval_games=1, league=True, players=(3,),
+        extra_opponents=(dup_v2,), include_rush=True, v2_anchor=fake_v2,
+        draft_weight=V4_DRAFT_WEIGHT, size_weights=V4_SIZE_WEIGHTS,
+    )
+    assert "rush" in seen_opponents[-1]
+    assert sum(1 for o in seen_opponents[-1] if o.startswith("onnx:")) == 1
+    assert any(j[2].startswith("vs_v2_") for j in seen_eval_jobs[-1])
+    cfg1 = json.loads((out1 / "run_config.json").read_text())
+    assert cfg1["draft_weight"] == V4_DRAFT_WEIGHT
+    assert cfg1["include_rush"] is True
+    assert cfg1["v2_anchor"] == str(fake_v2)
+
+    # 2. Non-league with include_rush=False excludes rush
+    out2 = tmp_path / "out2"
+    rl.run(
+        init=fake_init, out=out2, iterations=1, games=4, workers=1, epochs=1, learning_rate=1e-4,
+        beta=1.0, temperature=1.0, eval_games=1, league=False, players=(2,),
+        include_rush=False, v2_anchor=None,
+    )
+    assert "rush" not in seen_opponents[-1]
+    assert DEFAULT_V2_ANCHOR.name == "v2-ppo-val"

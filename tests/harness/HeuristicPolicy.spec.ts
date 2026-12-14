@@ -1,7 +1,7 @@
 import {expect} from 'chai';
 import {expand} from '@/server/harness/Choices';
 import {runGame} from '@/server/harness/GameRunner';
-import {HeuristicPolicy, Valuation} from '@/server/harness/HeuristicPolicy';
+import {DEFAULT_WEIGHTS, HeuristicPolicy, RUSH_WEIGHTS, Valuation} from '@/server/harness/HeuristicPolicy';
 import {Decision, RandomPolicy} from '@/server/harness/Policy';
 import {IGame} from '@/server/IGame';
 import {PlayerInput} from '@/server/PlayerInput';
@@ -73,4 +73,17 @@ describe('HeuristicPolicy', () => {
 
     expect(pickLabel(new HeuristicPolicy(), game, player, input)).eq(`space ${neighbor.id}`);
   });
+
+  it('supports the RUSH_WEIGHTS preset with higher terraforming tempo than DEFAULT_WEIGHTS', async () => {
+    const defVal = new Valuation(game, player, DEFAULT_WEIGHTS);
+    const rushVal = new Valuation(game, player, RUSH_WEIGHTS);
+    expect(rushVal.globalStep('temperature', 1)).greaterThan(defVal.globalStep('temperature', 1));
+
+    const result = await runGame({seed: 7}, [
+      new HeuristicPolicy(7, 0, RUSH_WEIGHTS),
+      new RandomPolicy(7),
+    ]);
+    expect(result.finished).is.true;
+    expect(result.winners).deep.eq([result.players[0].color]);
+  }).timeout(10000);
 });

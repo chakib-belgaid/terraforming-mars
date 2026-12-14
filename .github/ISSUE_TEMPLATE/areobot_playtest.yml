@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: "Version & model (top-right debug tag)"
-      description: "Copy the version + model string from the top-right corner of the page (e.g. `version abc1234 · model v3-ppo-pilot-i6@<hash>`)."
+      description: "Copy the version + model string from the top-right corner of the page (e.g. `version abc1234 · model v4-ppo-i8@<hash>`)."
       placeholder: "version ... · model ..."
     validations:
       required: true
@@ -25,8 +25,8 @@ body:
       multiple: true
       options:
         - "Easy (heuristic)"
-        - "Medium (v2-ppo-val)"
-        - "Hard (v3-ppo-pilot-i6)"
+        - "Medium (v3-ppo-pilot-i6)"
+        - "Hard (v4-ppo-i8)"
     validations:
       required: true
 

@@ -169,3 +169,132 @@ def test_skeleton_drops_specifics():
 def test_space_index():
     assert space_index("05") == 5
     assert space_index("m05") == 105
+
+
+def test_v4_award_tie_fix_margins_categories_and_catchup_rate():
+    from tmbot.encode import (
+        AWARD_FEATURES, AWARD_V4_STATE_OFFSET, _AWARD_V4, _MA_CONTEXT, decision_context,
+    )
+
+    me = {**player("red"), "production": {**UNITS, "heat": 1, "energy": 0}}
+    opp1 = {**player("blue"), "production": {**UNITS, "heat": 5, "energy": 2}}
+    opp2 = {**player("green"), "production": {**UNITS, "heat": 0, "energy": 0}}
+
+    obs_2p = {
+        **OBSERVATION,
+        "players": [me, opp1],
+        "awards": [
+            {"name": "Banker", "fundedBy": None, "scores": [0, 0]},
+            {"name": "Miner", "fundedBy": None, "scores": [5, 5]},
+            {"name": "Thermalist", "fundedBy": None, "scores": [12, 10]},
+        ],
+    }
+    af = StateEncoder(TABLE).encode(obs_2p)["award_features"]
+    assert af.shape == (8, AWARD_FEATURES)
+
+    # 0-0 tie: is_leading = 0, relLead = 0, isTied = 1, is2p = 1, Banker category = PRODUCTION (1)
+    assert af[0, MAX_PLAYERS + 1] == 0.0
+    assert af[0, AWARD_V4_STATE_OFFSET] == 0.0
+    assert af[0, AWARD_V4_STATE_OFFSET + 1] == 1.0
+    assert af[0, AWARD_V4_STATE_OFFSET + 2] == 1.0
+    assert af[0, AWARD_V4_STATE_OFFSET + 3] == 0.0
+    assert af[0, AWARD_V4_STATE_OFFSET + 9 + 1] == 1.0
+
+    # 5-5 tie: is_leading = 0, isTied = 1, Miner category = STOCK (2)
+    assert af[1, MAX_PLAYERS + 1] == 0.0
+    assert af[1, AWARD_V4_STATE_OFFSET + 1] == 1.0
+    assert af[1, AWARD_V4_STATE_OFFSET + 9 + 2] == 1.0
+
+    # Thermalist 12 vs 10: leading now, but trailing heat+energy prod (1 vs 7) -> negative projectedLead
+    assert af[2, MAX_PLAYERS + 1] == 1.0
+    np.testing.assert_allclose(af[2, AWARD_V4_STATE_OFFSET], 2 / 12, rtol=1e-6)
+    assert af[2, AWARD_V4_STATE_OFFSET + 1] == 0.0
+    assert af[2, AWARD_V4_STATE_OFFSET + 7] < 0.0
+    assert af[2, AWARD_V4_STATE_OFFSET + 8] == 0.0
+
+    # 3p decision: milestone tie stays is_leading = 1, award choice has is2p = 0, secondPlaceMargin = +2/20
+    obs_3p = {
+        **OBSERVATION,
+        "players": [me, opp1, opp2],
+        "milestones": [{"name": "Mayor", "claimedBy": None, "scores": [3, 3, 1], "canClaim": True}],
+        "awards": [{"name": "Thermalist", "fundedBy": None, "scores": [8, 10, 6]}],
+        "awardFundingCost": 8,
+    }
+    choices = [
+        {"label": "Claim a milestone > Mayor", "response": {"type": "option"}},
+        {"label": "Fund an award (8 M€) > Thermalist", "response": {"type": "option"}},
+    ]
+    num = ChoiceEncoder(TABLE).encode(choices, decision_context({"observation": obs_3p}))["numeric"]
+    assert num[0, _MA_CONTEXT + 4] == 1.0
+    assert num[1, _MA_CONTEXT + 4] == 0.0
+    assert num[1, _AWARD_V4 + 1] == 0.0
+    assert num[1, _AWARD_V4 + 2] == 0.0
+    np.testing.assert_allclose(num[1, _AWARD_V4 + 3], 2 / 20, rtol=1e-6)
+    assert num[1, _AWARD_V4 + 5] < 0.0
+    assert num[1, _AWARD_V4 + 6] < 0.0
+    assert num[1, _AWARD_V4 + 8 + 2] == 1.0
+
+
+def test_v4_map_summary_two_hop_and_endgame_hand_features():
+    from tmbot.encode import ENDGAME_OFFSET, MAP_SUMMARY_OFFSET, _SPACE_TWO_HOP
+
+    # Missing mapSummary defaults cleanly to zeros
+    g_nomap = StateEncoder(TABLE).encode(OBSERVATION)["globals"]
+    np.testing.assert_array_equal(g_nomap[MAP_SUMMARY_OFFSET:MAP_SUMMARY_OFFSET + 11], np.zeros(11, dtype=np.float32))
+
+    hoard = {**player("red"), "handSize": 9, "stock": {**UNITS, "megacredits": 10}, "production": {**UNITS}}
+    lean = {**hoard, "handSize": 1}
+    base_final = {
+        **OBSERVATION,
+        "generation": 10,
+        "temperature": 8,
+        "oxygen": 14,
+        "oceans": 9,
+        "mapSummary": {
+            "emptyLand": 20, "totalLand": 50, "legalCityCount": 15, "bestCityAdjGreenery": 3,
+            "citySpots2PlusGreenery": 4, "bestCityAdjEmpty": 5, "bestCityAdjOcean": 2,
+            "openSlotsMyCities": 6, "openSlotsOppCities": 9, "bestGreeneryNetCityVp": 2,
+            "myCityVp": 8, "bestOppCityVp": 4,
+        },
+    }
+    g_hoard = StateEncoder(TABLE).encode({**base_final, "players": [hoard, player("blue")]})["globals"]
+    g_lean = StateEncoder(TABLE).encode({**base_final, "players": [lean, player("blue")]})["globals"]
+
+    np.testing.assert_allclose(g_hoard[MAP_SUMMARY_OFFSET], 20 / 50)
+    np.testing.assert_allclose(g_hoard[MAP_SUMMARY_OFFSET + 1], 15 / 50)
+    np.testing.assert_allclose(g_hoard[MAP_SUMMARY_OFFSET + 2], 3 / 6)
+    np.testing.assert_allclose(g_hoard[MAP_SUMMARY_OFFSET + 8], 2 / 3)
+    np.testing.assert_allclose(g_hoard[MAP_SUMMARY_OFFSET + 9], 8 / 20)
+    assert g_hoard[ENDGAME_OFFSET] == 0.0
+    assert g_hoard[ENDGAME_OFFSET + 1] == 1.0
+    assert g_hoard[ENDGAME_OFFSET + 2] == 1.0
+    assert g_hoard[ENDGAME_OFFSET + 3] == 1.0
+    assert g_hoard[ENDGAME_OFFSET + 5] > g_lean[ENDGAME_OFFSET + 5]
+    assert g_hoard[ENDGAME_OFFSET + 6] > g_lean[ENDGAME_OFFSET + 6]
+
+    # Empty-player guard
+    g_empty = StateEncoder(TABLE).encode({**OBSERVATION, "players": []})["globals"]
+    np.testing.assert_array_equal(g_empty[ENDGAME_OFFSET + 3:ENDGAME_OFFSET + 7], np.zeros(4, dtype=np.float32))
+
+    # Space twoHop encoding
+    spaces = {"05": {
+        "type": "land", "bonus": [],
+        "adjacent": {"ocean": 0, "greenery": 1, "city": 0, "otherTile": 0, "mine": 0, "opponents": 0, "emptyLand": 4},
+        "twoHop": {
+            "isLegalCity": 1,
+            "adjLegalCitySpots": 3,
+            "adjBlockedHighVpCitySpots": 1,
+            "adjCityBlockedByMine": 2,
+            "twoHopMyCity": 2,
+            "twoHopOppCity": 1,
+            "twoHopGreenery": 4,
+        },
+    }}
+    num = ChoiceEncoder(TABLE).encode([{"label": "space 05", "response": {"type": "space", "spaceId": "05"}}], {"spaces": spaces})["numeric"]
+    assert num[0, _SPACE_TWO_HOP] == 1.0
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 1], 3 / 6)
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 2], 1 / 6)
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 3], 2 / 6)
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 4], 2 / 6)
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 5], 1 / 6)
+    np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 6], 4 / 12)

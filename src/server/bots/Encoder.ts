@@ -1,5 +1,5 @@
 import * as zlib from 'zlib';
-import {ColonyObservation, Observation, SpaceFacts, TurmoilObservation, TurmoilPartyObservation} from '@/server/harness/Observation';
+import {ColonyObservation, Observation, PublicPlayer, SpaceFacts, TurmoilObservation, TurmoilPartyObservation} from '@/server/harness/Observation';
 import {ChoiceView} from '@/server/harness/Policy';
 import {CardTable} from './CardTable';
 
@@ -58,17 +58,46 @@ const ADJACENCY = [
   'myGreenery', 'oppGreenery', 'myCity', 'oppCity',
 ] as const;
 
+export const AWARD_CATEGORIES = [
+  'TILE', 'PRODUCTION', 'STOCK', 'TAGS', 'CARDS_AND_VP', 'RESOURCES_ON_CARDS',
+] as const;
+
+const AWARD_CATEGORY_INDEX: Readonly<Record<string, number>> = {
+  // TILE (0)
+  'Landlord': 0, 'Cultivator': 0, 'Desert Settler': 0, 'Estate Dealer': 0, 'Cosmic Settler': 0,
+  'Constructor': 0, 'Entrepreneur': 0, 'Founder': 0, 'Highlander': 0, 'Landscaper': 0,
+  'Lunar Magnate': 0, 'Metropolist': 0, 'Rugged': 0, 'Suburbian': 0, 'Tourist': 0,
+  'Urbanist': 0, 'Excavator': 0,
+  // PRODUCTION (1)
+  'Banker': 1, 'Blacksmith': 1, 'Botanist': 1, 'Manufacturer': 1, 'Mogul': 1, 'Naturalist': 1,
+  // STOCK (2)
+  'Thermalist': 2, 'Miner': 2, 'Industrialist': 2, 'Visionary': 2, 'Collector': 2,
+  // TAGS (3)
+  'Scientist': 3, 'Space Baron': 3, 'Contractor': 3, 'Venuphile': 3, 'Biologist': 3,
+  'Curator': 3, 'Electrician': 3, 'Full Moon': 3, 'Investor': 3, 'Kingpin': 3,
+  'Physicist': 3, 'Traveller': 3, 'Voyager': 3,
+  // CARDS_AND_VP (4)
+  'Benefactor': 4, 'Celebrity': 4, 'Magnate': 4, 'A. Engineer': 4, 'A. Manufacturer': 4,
+  'Administrator': 4, 'Forecaster': 4, 'Incorporator': 4, 'Innovator': 4, 'Politician': 4,
+  'Promoter': 4, 'T. Politician': 4, 'Warmonger': 4,
+  // RESOURCES_ON_CARDS (5)
+  'Excentric': 5, 'Zoologist': 5, 'A. Zoologist': 5,
+};
+
 export const TILE_GREENERY = 1;
 export const TILE_OCEAN = 2;
 export const TILE_CITY = 3;
 export const TILE_OTHER = 4;
 
-export const GLOBAL_FEATURES =
-  7 + 7 + EXPANSIONS.length + PHASES.length + (PARTIES.length + 1) + (PARTIES.length + 1) + (MAX_PLAYERS + 2) +
-  6 + (BOARDS.length + 1);
-export const PLAYER_FEATURES = 2 + 2 * UNITS.length + 2 + TAGS.length + 7 + 6;
+export const BOARD_OFFSET =
+  7 + 7 + EXPANSIONS.length + PHASES.length + (PARTIES.length + 1) + (PARTIES.length + 1) + (MAX_PLAYERS + 2) + 6;
+export const MAP_SUMMARY_OFFSET = BOARD_OFFSET + (BOARDS.length + 1);
+export const ENDGAME_OFFSET = MAP_SUMMARY_OFFSET + 11;
+export const GLOBAL_FEATURES = ENDGAME_OFFSET + 7;
+export const PLAYER_FEATURES = 2 + 2 * UNITS.length + 2 + TAGS.length + 7 + 6 + 3;
 export const MILESTONE_FEATURES = MAX_PLAYERS + 3;
-export const AWARD_FEATURES = MAX_PLAYERS + 3;
+export const AWARD_V4_STATE_OFFSET = MAX_PLAYERS + 3;
+export const AWARD_FEATURES = AWARD_V4_STATE_OFFSET + 9 + AWARD_CATEGORIES.length;
 export const COLONY_FEATURES = MAX_PLAYERS + 4;
 export const PARTY_FEATURES = 9;
 
@@ -87,7 +116,9 @@ export const PARTY = ADJACENT + ADJACENCY.length; // 6 party one-hot + 5 live pa
 export const COLONY = PARTY + PARTIES.length + 5; // has_colony, track/6, traded, my_colonies/3, opp_colonies/3
 export const MA_CONTEXT = COLONY + 5; // is_claim_milestone, is_fund_award, my_score/20, my_lead/20, is_leading, cost/20
 export const ACTION_CTX = MA_CONTEXT + 6; // is_play_card, is_draft_pick, is_buy_card, is_blue_action, is_pass_or_end, draft_pack_size
-export const CHOICE_FEATURES = ACTION_CTX + 6;
+export const SPACE_TWO_HOP = ACTION_CTX + 6; // isLegalCity, adjLegalCitySpots/6, adjBlockedHighVpCitySpots/6, adjCityBlockedByMine/6, twoHopMyCity/6, twoHopOppCity/6, twoHopGreenery/12
+export const AWARD_V4 = SPACE_TWO_HOP + 7; // relLead, isTied, is2p, secondPlaceMargin/20, leadPerGenLeft, rateDiff/10, projectedLead/20, isProjectedLeading, category[6]
+export const CHOICE_FEATURES = AWARD_V4 + 8 + AWARD_CATEGORIES.length;
 
 /** One model input: its values in row-major order and the shape they fill. */
 export type Tensor =
@@ -110,6 +141,8 @@ export type EncodableDecision = {
 
 export type ChoiceContext = {
   colors?: ReadonlyArray<string>;
+  players?: ReadonlyArray<PublicPlayer>;
+  estGensLeftP?: number;
   spaces?: Readonly<Record<string, SpaceFacts>>;
   milestones?: ReadonlyArray<Observation['milestones'][number]>;
   awards?: ReadonlyArray<Observation['awards'][number]>;
@@ -269,8 +302,152 @@ export function choiceSkeleton(label: string, response: unknown): string {
   return [...parts.slice(0, -1), tail].join('|').replace(DIGITS, '#');
 }
 
-function playerFeatures(player: Observation['players'][number], isFirst: boolean, vpDiff: number): Array<number> {
+function estimateGensLeftByPlayers(
+  obs: Pick<Observation, 'generation' | 'temperature' | 'oxygen' | 'oceans' | 'maxTemperature' | 'maxOxygen' | 'maxOceans' | 'players'>,
+): number {
+  const maxTemp = obs.maxTemperature ?? 8;
+  const maxOx = obs.maxOxygen ?? 14;
+  const maxOc = obs.maxOceans ?? 9;
+  const stepsLeftTemp = Math.max(0, (maxTemp - obs.temperature) / 2);
+  const stepsLeftOx = Math.max(0, maxOx - obs.oxygen);
+  const stepsLeftOc = Math.max(0, maxOc - obs.oceans);
+  const totalStepsLeft = stepsLeftTemp + stepsLeftOx + stepsLeftOc;
+  if (totalStepsLeft === 0) {
+    return 0;
+  }
+  const totalMaxSteps = (maxTemp + 30) / 2 + maxOx + maxOc;
+  const stepsDone = Math.max(0, totalMaxSteps - totalStepsLeft);
+  const nPlayers = Math.max(obs.players.length, 1);
+  const rate = Math.max(2 * nPlayers, stepsDone / Math.max(obs.generation - 1, 1));
+  return Math.min(15, Math.max(1, Math.ceil(totalStepsLeft / rate)));
+}
+
+function awardGrowthRate(awardName: string, player: PublicPlayer): number {
+  const prod = player.production;
+  const income = Math.max(0, player.terraformRating + prod.megacredits);
+  const playVelocity = Math.min(4, income / 20 + Math.min(player.handSize, 8) * 0.15);
+  switch (awardName) {
+  case 'Thermalist':
+    return Math.max(0, prod.heat) + Math.max(0, prod.energy);
+  case 'Miner':
+    return Math.max(0, prod.steel) + Math.max(0, prod.titanium);
+  case 'Industrialist':
+    return Math.max(0, prod.steel) + Math.max(0, prod.energy);
+  case 'Cultivator':
+    return Math.max(0, prod.plants) / 8;
+  case 'Excentric':
+    return (player.animalTargets ?? 0) + (player.microbeTargets ?? 0) + (player.floaterTargets ?? 0);
+  case 'Zoologist':
+    return player.animalTargets ?? 0;
+  case 'A. Zoologist':
+    return (player.animalTargets ?? 0) + (player.microbeTargets ?? 0);
+  case 'Benefactor':
+    return 1.5 + Math.max(0, prod.plants) / 8 + Math.max(0, prod.heat + prod.energy) / 8;
+  case 'Banker':
+    return income / 25;
+  case 'Visionary':
+    return Math.min(4, income / 15);
+  default: {
+    const cat = AWARD_CATEGORY_INDEX[awardName];
+    if (cat === 0) {
+      return Math.max(0, prod.plants) / 8 + income / 25;
+    }
+    if (cat === 1) {
+      return income / 30;
+    }
+    return playVelocity * 0.5;
+  }
+  }
+}
+
+type AwardV4Stats = {
+  relLead: number;
+  isTied: number;
+  is2pWinnerTakeAll: number;
+  secondPlaceMargin: number;
+  leadPerGenLeft: number;
+  myRate: number;
+  oppMaxRate: number;
+  projectedLead: number;
+  isProjectedLeading: number;
+};
+
+function awardV4Stats(
+  awardName: string,
+  scores: ReadonlyArray<number>,
+  players: ReadonlyArray<PublicPlayer>,
+  colors: ReadonlyArray<string>,
+  estGensLeftP: number,
+): AwardV4Stats {
+  const myScore = scores[0];
+  const oppScores = scores.slice(1).sort((a, b) => b - a);
+  const bestOpp = oppScores.length > 0 ? oppScores[0] : 0;
+  const lead = myScore - bestOpp;
+  const nPlayers = players.length > 0 ? players.length : (colors.length > 0 ? colors.length : scores.length);
+  const is2pWinnerTakeAll = nPlayers === 2 ? 1 : 0;
+  const denomScore = Math.max(Math.abs(myScore), Math.abs(bestOpp), 1);
+  const relLead = lead / denomScore;
+  const isTied = lead === 0 ? 1 : 0;
+  const secondPlaceMargin = (nPlayers >= 3 && oppScores.length >= 2) ? myScore - oppScores[1] : 0;
+  const denomGens = Math.max(estGensLeftP, 1);
+  const leadPerGenLeft = Math.max(-2, Math.min(2, lead / (denomGens * 10)));
+  let myRate = 0;
+  let oppMaxRate = 0;
+  if (players.length > 0) {
+    myRate = awardGrowthRate(awardName, players[0]);
+    if (players.length > 1) {
+      oppMaxRate = awardGrowthRate(awardName, players[1]);
+      for (let j = 2; j < players.length; j++) {
+        const rate = awardGrowthRate(awardName, players[j]);
+        if (rate > oppMaxRate) {
+          oppMaxRate = rate;
+        }
+      }
+    }
+  }
+  const projectedLead = lead + (myRate - oppMaxRate) * estGensLeftP;
+  const isProjectedLeading = projectedLead > 0 ? 1 : 0;
+  return {
+    relLead,
+    isTied,
+    is2pWinnerTakeAll,
+    secondPlaceMargin,
+    leadPerGenLeft,
+    myRate,
+    oppMaxRate,
+    projectedLead,
+    isProjectedLeading,
+  };
+}
+
+function playerBudgetStats(player: PublicPlayer, estGensLeftP: number): {
+  purchasingPower: number,
+  estRemainingMc: number,
+  handPerGenLeft: number,
+  handToBudget: number,
+  excessHand: number,
+} {
+  const purchasingPower =
+    Math.max(0, player.stock.megacredits) +
+    Math.max(0, player.stock.steel) * player.steelValue +
+    Math.max(0, player.stock.titanium) * player.titaniumValue;
+  const incomePerGen = Math.max(0, player.terraformRating + player.production.megacredits);
+  const estRemainingMc = purchasingPower + incomePerGen * estGensLeftP;
+  const denomGens = Math.max(estGensLeftP, 1);
+  const handPerGenLeft = player.handSize / (denomGens * 10);
+  const handToBudget = Math.min(5, (player.handSize * 12) / Math.max(estRemainingMc, 12));
+  const excessHand = Math.max(0, player.handSize - Math.max(1, estGensLeftP * 2)) / 10;
+  return {purchasingPower, estRemainingMc, handPerGenLeft, handToBudget, excessHand};
+}
+
+function playerFeatures(
+  player: Observation['players'][number],
+  isFirst: boolean,
+  vpDiff: number,
+  estGensLeftP: number,
+): Array<number> {
   const tags: Partial<Record<string, number>> = player.tags;
+  const budget = playerBudgetStats(player, estGensLeftP);
   return [
     player.terraformRating / 50,
     player.victoryPoints / 100,
@@ -293,6 +470,10 @@ function playerFeatures(player: Observation['players'][number], isFirst: boolean
     (player.microbeTargets ?? 0) / 4,
     (player.floaterTargets ?? 0) / 4,
     vpDiff / 50,
+    // v4 appended endgame hand/budget features.
+    budget.handPerGenLeft,
+    budget.estRemainingMc / 200,
+    budget.purchasingPower / 100,
   ];
 }
 
@@ -357,6 +538,22 @@ export function encodeState(
   const progressFrac = totalMaxSteps > 0 ? stepsDone / totalMaxSteps : 1;
   const rate = Math.max(4, stepsDone / Math.max(obs.generation - 1, 1));
   const estGensLeft = Math.min(15, Math.max(1, Math.ceil(totalStepsLeft / rate)));
+  const estGensLeftP = estimateGensLeftByPlayers(obs);
+  const ms = obs.mapSummary;
+  const mapSummaryVec = ms === undefined ? new Array<number>(11).fill(0) : [
+    ms.totalLand > 0 ? ms.emptyLand / ms.totalLand : 0,
+    ms.legalCityCount / 50,
+    ms.bestCityAdjGreenery / 6,
+    ms.citySpots2PlusGreenery / 10,
+    ms.bestCityAdjEmpty / 6,
+    ms.bestCityAdjOcean / 6,
+    ms.openSlotsMyCities / 15,
+    ms.openSlotsOppCities / 15,
+    ms.bestGreeneryNetCityVp / 3,
+    ms.myCityVp / 20,
+    ms.bestOppCityVp / 20,
+  ];
+  const observerBudget = players.length > 0 ? playerBudgetStats(players[0], estGensLeftP) : undefined;
 
   const globals = floats([GLOBAL_FEATURES]);
   globals.data.set([
@@ -389,6 +586,15 @@ export function encodeState(
     progressFrac,
     estGensLeft / 15,
     ...oneHotWithOther(obs.boardName, BOARDS),
+    // v4 appended open-map opportunity summary and endgame pace / hand-vs-budget features.
+    ...mapSummaryVec,
+    estGensLeftP / 15,
+    estGensLeftP === 0 ? 1 : 0,
+    estGensLeftP <= 2 ? 1 : 0,
+    obs.players.length === 2 ? 1 : 0,
+    observerBudget !== undefined ? observerBudget.handPerGenLeft : 0,
+    observerBudget !== undefined ? observerBudget.handToBudget : 0,
+    observerBudget !== undefined ? observerBudget.excessHand : 0,
   ]);
 
   const playerRows = floats([MAX_PLAYERS, PLAYER_FEATURES]);
@@ -408,7 +614,7 @@ export function encodeState(
       vpDiff = player.victoryPoints - bestOther;
     }
     playerRows.data.set(
-      playerFeatures(player, firstPlayer !== undefined && player.color === firstPlayer, vpDiff),
+      playerFeatures(player, firstPlayer !== undefined && player.color === firstPlayer, vpDiff, estGensLeftP),
       i * PLAYER_FEATURES,
     );
     playerMask.data[i] = 1;
@@ -453,19 +659,35 @@ export function encodeState(
   const awards = ints([MAX_MILESTONES]);
   const awardOwner = ints([MAX_MILESTONES]);
   const awardFeatures = floats([MAX_MILESTONES, AWARD_FEATURES]);
+  const colors = players.map((p) => p.color);
   obs.awards.slice(0, MAX_MILESTONES).forEach((award, i) => {
+    const base = i * AWARD_FEATURES;
     awards.data[i] = bucket(award.name, NAME_BUCKETS);
     awardOwner.data[i] = owner(award.fundedBy);
     const scores = award.scores.slice(0, MAX_PLAYERS);
     if (scores.length > 0) {
       scores.forEach((score, j) => {
-        awardFeatures.data[i * AWARD_FEATURES + j] = Math.fround(score) / 20;
+        awardFeatures.data[base + j] = Math.fround(score) / 20;
       });
       const lead = leadOf(scores);
-      awardFeatures.data[i * AWARD_FEATURES + MAX_PLAYERS] = Math.fround(lead) / 20;
-      awardFeatures.data[i * AWARD_FEATURES + MAX_PLAYERS + 1] = lead >= 0 ? 1 : 0;
+      awardFeatures.data[base + MAX_PLAYERS] = Math.fround(lead) / 20;
+      awardFeatures.data[base + MAX_PLAYERS + 1] = lead > 0 ? 1 : 0;
+      const stats = awardV4Stats(award.name, scores, players, colors, estGensLeftP);
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET] = stats.relLead;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 1] = stats.isTied;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 2] = stats.is2pWinnerTakeAll;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 3] = stats.secondPlaceMargin / 20;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 4] = stats.leadPerGenLeft;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 5] = stats.myRate / 10;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 6] = stats.oppMaxRate / 10;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 7] = stats.projectedLead / 20;
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 8] = stats.isProjectedLeading;
     }
-    awardFeatures.data[i * AWARD_FEATURES + MAX_PLAYERS + 2] = award.fundedBy !== undefined ? 1 : 0;
+    const catIdx = AWARD_CATEGORY_INDEX[award.name];
+    if (catIdx !== undefined) {
+      awardFeatures.data[base + AWARD_V4_STATE_OFFSET + 9 + catIdx] = 1;
+    }
+    awardFeatures.data[base + MAX_PLAYERS + 2] = award.fundedBy !== undefined ? 1 : 0;
   });
 
   const colonies = ints([MAX_COLONIES]);
@@ -565,6 +787,8 @@ export function encodeChoices(
   context: ChoiceContext = {},
 ): Record<string, Tensor> {
   const colors = context.colors ?? [];
+  const contextPlayers = (context.players ?? []).slice(0, MAX_PLAYERS);
+  const estGensLeftP = context.estGensLeftP ?? 0;
   const spaces = context.spaces ?? {};
   const milestonesByName = new Map((context.milestones ?? []).map((m) => [m.name, m]));
   const awardsByName = new Map((context.awards ?? []).map((a) => [a.name, a]));
@@ -647,6 +871,16 @@ export function encodeChoices(
           ADJACENCY.forEach((key, j) => {
             row[at + ADJACENT + j] = (facts.adjacent[key] ?? 0) / 6;
           });
+          const twoHop = facts.twoHop;
+          if (twoHop !== undefined) {
+            row[at + SPACE_TWO_HOP] = twoHop.isLegalCity;
+            row[at + SPACE_TWO_HOP + 1] = twoHop.adjLegalCitySpots / 6;
+            row[at + SPACE_TWO_HOP + 2] = twoHop.adjBlockedHighVpCitySpots / 6;
+            row[at + SPACE_TWO_HOP + 3] = twoHop.adjCityBlockedByMine / 6;
+            row[at + SPACE_TWO_HOP + 4] = twoHop.twoHopMyCity / 6;
+            row[at + SPACE_TWO_HOP + 5] = twoHop.twoHopOppCity / 6;
+            row[at + SPACE_TWO_HOP + 6] = twoHop.twoHopGreenery / 12;
+          }
         }
       }
       if ((type === 'resources' || type === 'productionToLose') && isFields(part.units)) {
@@ -749,10 +983,24 @@ export function encodeChoices(
       const aInfo = awardsByName.get(aName);
       row[at + MA_CONTEXT + 1] = 1;
       if (aInfo !== undefined && aInfo.scores.length > 0) {
-        const lead = leadOf(aInfo.scores);
-        row[at + MA_CONTEXT + 2] = Math.fround(aInfo.scores[0]) / 20;
+        const scores = aInfo.scores.slice(0, MAX_PLAYERS);
+        const lead = leadOf(scores);
+        row[at + MA_CONTEXT + 2] = Math.fround(scores[0]) / 20;
         row[at + MA_CONTEXT + 3] = Math.fround(lead) / 20;
-        row[at + MA_CONTEXT + 4] = lead >= 0 ? 1 : 0;
+        row[at + MA_CONTEXT + 4] = lead > 0 ? 1 : 0;
+        const stats = awardV4Stats(aName, scores, contextPlayers, colors, estGensLeftP);
+        row[at + AWARD_V4] = stats.relLead;
+        row[at + AWARD_V4 + 1] = stats.isTied;
+        row[at + AWARD_V4 + 2] = stats.is2pWinnerTakeAll;
+        row[at + AWARD_V4 + 3] = stats.secondPlaceMargin / 20;
+        row[at + AWARD_V4 + 4] = stats.leadPerGenLeft;
+        row[at + AWARD_V4 + 5] = (stats.myRate - stats.oppMaxRate) / 10;
+        row[at + AWARD_V4 + 6] = stats.projectedLead / 20;
+        row[at + AWARD_V4 + 7] = stats.isProjectedLeading;
+      }
+      const catIdx = AWARD_CATEGORY_INDEX[aName];
+      if (catIdx !== undefined) {
+        row[at + AWARD_V4 + 8 + catIdx] = 1;
       }
       const cost = meta?.amount ?? fundingCost;
       row[at + MA_CONTEXT + 5] = Math.fround(cost) / 20;
@@ -792,6 +1040,8 @@ export function encodeDecision(cards: CardTable, decision: EncodableDecision): M
   const obs = decision.observation;
   const context: ChoiceContext = {
     colors: obs.players.map((p) => p.color),
+    players: obs.players,
+    estGensLeftP: estimateGensLeftByPlayers(obs),
     spaces: decision.spaces,
     milestones: obs.milestones,
     awards: obs.awards,

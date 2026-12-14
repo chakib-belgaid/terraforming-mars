@@ -467,17 +467,17 @@ service itself runs on the Mac (step 1 above), not in the container; while it is
 play with the heuristic.
 
 `ml/Dockerfile` builds two targets with the game server and the released `areobot` models
-(`v3-ppo-pilot-i6` for Hard and `v2-ppo-val` for Medium; Easy uses the built-in heuristic), without Python:
+(`v4-ppo-i8` for Hard and `v3-ppo-pilot-i6` for Medium; Easy uses the built-in heuristic), without Python:
 
-- `play` (default): zero-recording image (`chakibmed/areobot:v3-pilot-i6` / `:latest`, `TMBOT_RECORD` unset)
-- `train`: adds opt-in human move recording (`chakibmed/areobot:v3-pilot-i6-train` / `:train`,
+- `play` (default): zero-recording image (`chakibmed/areobot:v4-ppo-i8` / `:latest`, `TMBOT_RECORD` unset)
+- `train`: adds opt-in human move recording (`chakibmed/areobot:v4-ppo-i8-train` / `:train`,
   `TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`, without bot move suggestions)
 
 ```bash
 ./ml/scripts/fetch_models.sh
-docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
-docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
-docker run -d -p 127.0.0.1:8080:8080 -v areobot-db:/usr/src/app/db chakibmed/areobot:v3-pilot-i6
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8 .
+docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8-train .
+docker run -d -p 127.0.0.1:8080:8080 -v areobot-db:/usr/src/app/db chakibmed/areobot:v4-ppo-i8
 ```
 
 GitHub Actions (`.github/workflows/areobot-docker.yml`) builds both targets on PRs to `areobot` and publishes

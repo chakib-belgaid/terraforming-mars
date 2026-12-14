@@ -103,6 +103,108 @@ def test_forward_value_matches_full_forward():
     np.testing.assert_allclose(fast_val.numpy(), full_val.numpy(), atol=1e-6)
 
 
+def test_v4_rich_batch_mlx_torch_onnx_parity(tmp_path):
+    """MLX, PyTorch, and ONNX match < 1e-5 on a rich v4 batch with board tiles, mapSummary, twoHop, and awards."""
+    from tmbot.encode import ChoiceEncoder, StateEncoder, decision_context, prompt_id
+    from test_encode import OBSERVATION
+
+    rich_obs = {
+        **OBSERVATION,
+        "board": [
+            {"space": "05", "tile": "CITY", "owner": "red", "x": 2, "y": 1},
+            {"space": "12", "tile": "GREENERY", "owner": "blue", "x": 5, "y": 3},
+            {"space": "25", "tile": "OCEAN", "owner": None, "x": 4, "y": 4},
+        ],
+        "mapSummary": {
+            "emptyLand": 28, "totalLand": 50, "legalCityCount": 14, "bestCityAdjGreenery": 2,
+            "citySpots2PlusGreenery": 2, "bestCityAdjEmpty": 5, "bestCityAdjOcean": 3,
+            "openSlotsMyCities": 4, "openSlotsOppCities": 3, "bestGreeneryNetCityVp": 1,
+            "myCityVp": 2, "bestOppCityVp": 1,
+        },
+        "awards": [
+            {"name": "Banker", "fundedBy": None, "scores": [0, 0]},
+            {"name": "Thermalist", "fundedBy": None, "scores": [12, 10]},
+        ],
+        "awardFundingCost": 8,
+    }
+    rich_choices = [
+        {"label": "Fund an award (8 M€) > Thermalist", "response": {"type": "option"}},
+        {"label": "space 25", "response": {"type": "space", "spaceId": "25"}},
+        {"label": "Pass for this generation", "response": {"type": "option"}},
+    ]
+    decision = {
+        "prompt": "Take your next action",
+        "observation": rich_obs,
+        "choices": rich_choices,
+        "spaces": {"25": {
+            "type": "land", "bonus": ["STEEL"], "x": 4, "y": 4,
+            "adjacent": {"ocean": 1, "greenery": 2, "city": 0, "otherTile": 0, "mine": 1, "opponents": 1, "emptyLand": 3},
+            "twoHop": {
+                "isLegalCity": 1, "adjLegalCitySpots": 2, "adjBlockedHighVpCitySpots": 1,
+                "adjCityBlockedByMine": 1, "twoHopMyCity": 1, "twoHopOppCity": 1, "twoHopGreenery": 3,
+            },
+        }},
+    }
+    state = StateEncoder(TABLE).encode(rich_obs)
+    choices = ChoiceEncoder(TABLE).encode(rich_choices, decision_context(decision))
+    batch = {f"state_{k}": np.stack([v, v]) for k, v in state.items()}
+    for k, v in choices.items():
+        padded = np.zeros((5, *v.shape[1:]), dtype=v.dtype)
+        padded[:len(v)] = v
+        batch[f"choice_{k}"] = np.stack([padded, padded])
+    batch["choice_mask"] = np.tile((np.arange(5) < len(rich_choices)).astype(np.float32), (2, 1))
+    batch["prompt"] = np.asarray([prompt_id("Take your next action")] * 2, dtype=np.int16)
+
+    torch.manual_seed(11)
+    t_model = make_torch_model().eval()
+    torch_model.save(t_model, write_cards(tmp_path), tmp_path / "v4_model")
+    m_model, _ = mlx_model.load(tmp_path / "v4_model")
+    assert_same_outputs(mlx_outputs(m_model, batch), torch_outputs(t_model, batch))
+
+    onnx_path = tmp_path / "v4_model.onnx"
+    export(t_model, TABLE, onnx_path)
+    logit_diff, value_diff = check(t_model, onnx_path, batch)
+    assert logit_diff < 1e-5
+    assert value_diff < 1e-5
+
+
+def test_onnx_policy_backward_compatible_with_v2_and_v3():
+    from tmbot.harness import REPO_ROOT
+    from tmbot.play import OnnxModelPolicy
+    from test_encode import OBSERVATION
+
+    model_dirs = [
+        REPO_ROOT / "ml" / "models" / "v2-ppo-val",
+        REPO_ROOT / "ml" / "models" / "v3-ppo-pilot-i6",
+    ]
+    present = [d for d in model_dirs if (d / "model.onnx").exists()]
+    if not present:
+        pytest.skip("no v2/v3 ONNX checkpoints present")
+
+    decision = {
+        "prompt": "Take your next action",
+        "observation": {
+            **OBSERVATION,
+            "mapSummary": {
+                "emptyLand": 30, "totalLand": 50, "legalCityCount": 20, "bestCityAdjGreenery": 1,
+                "citySpots2PlusGreenery": 0, "bestCityAdjEmpty": 5, "bestCityAdjOcean": 2,
+                "openSlotsMyCities": 3, "openSlotsOppCities": 2, "bestGreeneryNetCityVp": 1,
+                "myCityVp": 2, "bestOppCityVp": 1,
+            },
+        },
+        "choices": [
+            {"label": "Pass for this generation", "response": {"type": "option"}},
+            {"label": "Fund an award (8 M€) > Banker", "response": {"type": "option"}},
+        ],
+    }
+    for model_dir in present:
+        policy = OnnxModelPolicy(model_dir)
+        logits = policy.logits(decision)
+        assert logits.shape == (2,)
+        assert np.isfinite(logits).all()
+        assert policy(decision) in (0, 1)
+
+
 @pytest.mark.skipif(shutil.which("npx") is None, reason="needs node to run the harness")
 @pytest.mark.parametrize("temperature", [1.0, 0.85])
 def test_fine_tunes_on_selfplay_shards(tmp_path, temperature):

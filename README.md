@@ -32,29 +32,30 @@ FryxGames' official `MarsBot` Automa, FryxGames, Asmodee Digital, or Steam.*
 ### What's included
 - **3 selectable bot difficulties** on `/new-game` under **Bots**:
   - **Easy** — built-in rule-based heuristic (`areobot N (easy)`)
-  - **Medium** — earlier PPO neural checkpoint (`v2-ppo-val`, `5.3 MiB` ONNX, `areobot N (medium)`)
-  - **Hard** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N (hard)`),
-    trained across all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`,
-    `Prelude`, `Prelude 2`, `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
+  - **Medium** — per-card cross-attention PPO model (`v3-ppo-pilot-i6`, `5.9 MiB` ONNX, `areobot N (medium)`)
+  - **Hard** — per-card & per-tile cross-attention PPO model (`v4-ppo-i8`, `6.0 MiB` ONNX, `areobot N (hard)`),
+    adding open-map & 2-hop tile geometry, award-race & endgame features, and TR-rusher league sparring across
+    all 12 boards, 2p–5p, draft & no-draft, and official expansions (`Corporate Era`, `Prelude`, `Prelude 2`,
+    `Venus Next`, `Colonies`, `Turmoil`, `Promos`).
 - **Two Docker image variants from one Dockerfile ([ml/Dockerfile](ml/Dockerfile)):**
-  - **Play image (default, zero recording) — `chakibmed/areobot:v3-pilot-i6` / `:latest`:** Games stay in your
+  - **Play image (default, zero recording) — `chakibmed/areobot:v4-ppo-i8` / `:latest`:** Games stay in your
     local Docker volume; `TMBOT_RECORD` is unset, so the server makes zero outbound calls, disables consent/recording
     endpoints, hides `Train AI`, and never records human moves.
-  - **Training image (opt-in recording, no move suggestions) — `chakibmed/areobot:v3-pilot-i6-train` / `:train`:**
+  - **Training image (opt-in recording, no move suggestions) — `chakibmed/areobot:v4-ppo-i8-train` / `:train`:**
     Sets `TMBOT_RECORD=/usr/src/app/db/human-decisions.jsonl`, showing a **Train AI** start-screen entry and an
     explicit opt-in consent banner (`Share my moves` / `Don't share`). Nothing is recorded until a player clicks
     **Share my moves** (unless the host sets `TMBOT_SHARE=on`), contributor IDs can be withdrawn permanently at any
     time, and **no bot move suggestions / advisor panel** are shown during play.
   *(In both variants, the inherited web client loads the `Ubuntu` font from Google Fonts in `index.html`.)*
-- **Verified self-play baseline (human strength unmeasured):** On `1,532` finished of `1,536`
-  scheduled (`4` abandoned) untouched 12-board ONNX-vs-ONNX games (`seeds 13,000,000+`),
-  `v3-ppo-pilot-i6` outperformed `v2-ppo-full` by `+7.26 ± 1.13 pp` (SE) unweighted 8-cell mean win
-  rate above `1/N` seat parity (95% CI `[+5.05, +9.47]` pp; no-draft `+11.48 ± 1.62 pp`; draft
-  `+3.03 ± 1.58 pp`, 95% CI `[-0.05, +6.12]` pp — statistically inconclusive vs `v2-ppo-full`).
-  Standalone Node.js `onnxruntime-web` WASM averaged `2.77 ms/decision` on Apple Silicon M5
-  (containerized Intel/Windows latency is not yet measured). Fan expansions (`Moon`, `Pathfinders`,
-  `Underworld`, `Ares`, `CEOs`, `Star Wars`, `Community`) were excluded from training — bots play
-  them legally, but out-of-distribution.
+- **Verified self-play baseline (human strength unmeasured):** On `1,536` finished of `1,536`
+  scheduled (`0` abandoned) untouched 12-board ONNX-vs-ONNX games (`seeds 13,000,000+`),
+  `v4-ppo-i8` outperformed `v3-ppo-pilot-i6` (Medium) across all 8 cells (`2p–5p`, draft & no-draft)
+  by `+6.50 ± 1.00 pp` (SE) unweighted 8-cell mean win rate above `1/N` seat parity (`z = +6.48`,
+  95% CI `[+4.53, +8.46]` pp; draft `+6.37 ± 1.46 pp`, no-draft `+6.62 ± 1.37 pp`). Standalone
+  Node.js `onnxruntime-web` WASM averaged `3.38 ms/decision` on Apple Silicon M5 (containerized
+  Intel/Windows latency is not yet measured). Fan expansions (`Moon`, `Pathfinders`, `Underworld`,
+  `Ares`, `CEOs`, `Star Wars`, `Community`) were excluded from training — bots play them legally,
+  but out-of-distribution.
 - **Weights and data on Hugging Face:** [chakibmed/areobot](https://huggingface.co/chakibmed/areobot)
   (the Hard and Medium checkpoints) and
   [chakibmed/areobot-selfplay-games](https://huggingface.co/datasets/chakibmed/areobot-selfplay-games)
@@ -67,7 +68,7 @@ Zero-recording play image (default):
 ```bash
 docker run -d --name areobot -p 127.0.0.1:8080:8080 \
   -v areobot-db:/usr/src/app/db \
-  chakibmed/areobot:v3-pilot-i6
+  chakibmed/areobot:v4-ppo-i8
 ```
 
 Optional training image (explicit opt-in human move recording, no bot move suggestions):
@@ -75,13 +76,13 @@ Optional training image (explicit opt-in human move recording, no bot move sugge
 ```bash
 docker run -d --name areobot-train -p 127.0.0.1:8080:8080 \
   -v areobot-train-db:/usr/src/app/db \
-  chakibmed/areobot:v3-pilot-i6-train
+  chakibmed/areobot:v4-ppo-i8-train
 ```
 
 *(If port `8080` is already in use, map another local port such as `-p 127.0.0.1:8081:8080` and open that
 matching port in your browser.)*
 
-Open `http://localhost:8080/new-game` (or click **Train AI** on the `:v3-pilot-i6-train` image), pick
+Open `http://localhost:8080/new-game` (or click **Train AI** on the `:v4-ppo-i8-train` image), pick
 **Easy / Medium / Hard**, click **+ Add bot** once for each bot seat (`areobot 1 (hard)`, `areobot 2 (hard)`, ...;
 **Remove bot** removes the last one), and start the game. On the training image, each human seat sees an
 opt-in consent banner (**Share my moves** / **Don't share**) with zero bot move suggestions. Each bot plays
@@ -99,9 +100,9 @@ Model weights and derived `cards.json` tables are distributed via GitHub Release
 ```bash
 ./ml/scripts/fetch_models.sh
 # Default zero-recording play image (--target play)
-docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6 .
+docker build -f ml/Dockerfile --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8 .
 # Training image with opt-in move recording (--target train)
-docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v3-pilot-i6-train .
+docker build -f ml/Dockerfile --target train --build-arg SOURCE_VERSION=$(git rev-parse HEAD) -t chakibmed/areobot:v4-ppo-i8-train .
 ```
 
 To run without Docker or explore the training pipeline, see [ml/README.md](ml/README.md) and

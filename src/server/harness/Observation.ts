@@ -1,5 +1,7 @@
 import {IGame} from '@/server/IGame';
 import {IPlayer} from '@/server/IPlayer';
+import {Board} from '@/server/boards/Board';
+import {Space} from '@/server/boards/Space';
 import {Delegate} from '@/server/turmoil/Turmoil';
 import {Color} from '@/common/Color';
 import {CardResource} from '@/common/CardResource';
@@ -66,6 +68,22 @@ export type TurmoilObservation = {
   parties: Array<TurmoilPartyObservation>;
 };
 
+/** Public board summary of open city/greenery opportunities and current city VP standings. */
+export type MapSummary = {
+  emptyLand: number;
+  totalLand: number;
+  legalCityCount: number;
+  bestCityAdjGreenery: number;
+  citySpots2PlusGreenery: number;
+  bestCityAdjEmpty: number;
+  bestCityAdjOcean: number;
+  openSlotsMyCities: number;
+  openSlotsOppCities: number;
+  bestGreeneryNetCityVp: number;
+  myCityVp: number;
+  bestOppCityVp: number;
+};
+
 /**
  * A compact view of the game for one player, holding only what that player may know.
  *
@@ -96,11 +114,23 @@ export type Observation = {
   hand: Array<string>;
   preludes: Array<string>;
   board: Array<BoardTile>;
+  mapSummary?: MapSummary;
   milestones: Array<{name: string, claimedBy: Color | undefined, scores?: Array<number>, canClaim?: boolean}>;
   awards: Array<{name: string, fundedBy: Color | undefined, scores: Array<number>}>;
   colonies?: Array<ColonyObservation>;
   turmoil?: TurmoilObservation;
   rulingParty: string | undefined;
+};
+
+/** 2-hop city-legality, blocking, and city-triangle geometry around one candidate space. */
+export type SpaceTwoHop = {
+  isLegalCity: 0 | 1;
+  adjLegalCitySpots: number;
+  adjBlockedHighVpCitySpots: number;
+  adjCityBlockedByMine: number;
+  twoHopMyCity: number;
+  twoHopOppCity: number;
+  twoHopGreenery: number;
 };
 
 /** What a choice of one space offers: the space's kind, coordinates, placement bonuses and neighbors. */
@@ -122,6 +152,7 @@ export type SpaceFacts = {
     myCity?: number,
     oppCity?: number,
   };
+  twoHop?: SpaceTwoHop;
 };
 
 /* Every space id named anywhere in `response`. */
@@ -137,6 +168,130 @@ function spaceIds(response: InputResponse | undefined, into: Set<string>): Set<s
     response.responses.forEach((r) => spaceIds(r, into));
   }
   return into;
+}
+
+function isLegalCitySpot(board: Board, cand: Space): boolean {
+  if (!board.canPlaceTile(cand)) {
+    return false;
+  }
+  return !board.getAdjacentSpaces(cand).some((adj) => Board.isCitySpace(adj));
+}
+
+/** Summarizes open city/greenery opportunities and current city VP standings on Mars for `player`. */
+export function computeMapSummary(game: IGame, player: IPlayer): MapSummary {
+  const board = game.board;
+  const landSpaces = board.getAvailableSpacesOnLand(player);
+  const legalCitySpaces = board.getAvailableSpacesForCity(player, undefined, landSpaces);
+  const legalGreenerySpaces = board.getAvailableSpacesForGreenery(player);
+
+  let emptyLand = 0;
+  let totalLand = 0;
+  let openSlotsMyCities = 0;
+  let openSlotsOppCities = 0;
+  let myCityVp = 0;
+  const oppCityVpByPlayer = new Map<IPlayer, number>();
+
+  for (const space of board.spaces) {
+    if (space.spaceType === SpaceType.LAND) {
+      totalLand++;
+      if (space.tile === undefined && space.cube === undefined) {
+        emptyLand++;
+      }
+    }
+    if (Board.isCitySpace(space)) {
+      let adjGreenery = 0;
+      let adjEmpty = 0;
+      for (const adj of board.getAdjacentSpaces(space)) {
+        if (Board.isGreenerySpace(adj)) {
+          adjGreenery++;
+        } else if (board.canPlaceTile(adj)) {
+          adjEmpty++;
+        }
+      }
+      if (space.player === player) {
+        myCityVp += adjGreenery;
+        openSlotsMyCities += adjEmpty;
+      } else if (space.player !== undefined) {
+        oppCityVpByPlayer.set(space.player, (oppCityVpByPlayer.get(space.player) ?? 0) + adjGreenery);
+        openSlotsOppCities += adjEmpty;
+      }
+    }
+  }
+
+  let bestOppCityVp = 0;
+  for (const vp of oppCityVpByPlayer.values()) {
+    if (vp > bestOppCityVp) {
+      bestOppCityVp = vp;
+    }
+  }
+
+  let bestCityAdjGreenery = 0;
+  let citySpots2PlusGreenery = 0;
+  let bestCityAdjEmpty = 0;
+  let bestCityAdjOcean = 0;
+  for (const space of legalCitySpaces) {
+    let adjGreenery = 0;
+    let adjEmpty = 0;
+    let adjOcean = 0;
+    for (const adj of board.getAdjacentSpaces(space)) {
+      if (Board.isGreenerySpace(adj)) {
+        adjGreenery++;
+      }
+      if (Board.isOceanSpace(adj)) {
+        adjOcean++;
+      }
+      if (board.canPlaceTile(adj)) {
+        adjEmpty++;
+      }
+    }
+    if (adjGreenery > bestCityAdjGreenery) {
+      bestCityAdjGreenery = adjGreenery;
+    }
+    if (adjGreenery >= 2) {
+      citySpots2PlusGreenery++;
+    }
+    if (adjEmpty > bestCityAdjEmpty) {
+      bestCityAdjEmpty = adjEmpty;
+    }
+    if (adjOcean > bestCityAdjOcean) {
+      bestCityAdjOcean = adjOcean;
+    }
+  }
+
+  let bestGreeneryNetCityVp = 0;
+  if (legalGreenerySpaces.length > 0) {
+    bestGreeneryNetCityVp = -Infinity;
+    for (const space of legalGreenerySpaces) {
+      let net = 0;
+      for (const adj of board.getAdjacentSpaces(space)) {
+        if (Board.isCitySpace(adj)) {
+          if (adj.player === player) {
+            net++;
+          } else if (adj.player !== undefined) {
+            net--;
+          }
+        }
+      }
+      if (net > bestGreeneryNetCityVp) {
+        bestGreeneryNetCityVp = net;
+      }
+    }
+  }
+
+  return {
+    emptyLand,
+    totalLand,
+    legalCityCount: legalCitySpaces.length,
+    bestCityAdjGreenery,
+    citySpots2PlusGreenery,
+    bestCityAdjEmpty,
+    bestCityAdjOcean,
+    openSlotsMyCities,
+    openSlotsOppCities,
+    bestGreeneryNetCityVp,
+    myCityVp,
+    bestOppCityVp,
+  };
 }
 
 /** Describes, for `player`, every space the given responses name. */
@@ -157,7 +312,14 @@ export function describeSpaces(
       ocean: 0, greenery: 0, city: 0, otherTile: 0, mine: 0, opponents: 0, emptyLand: 0,
       myGreenery: 0, oppGreenery: 0, myCity: 0, oppCity: 0,
     };
-    for (const neighbor of board.getAdjacentSpaces(space)) {
+    const n1 = board.getAdjacentSpaces(space);
+    const n1Ids = new Set<string>(n1.map((s) => s.id));
+    const n2 = new Map<string, Space>();
+    let adjLegalCitySpots = 0;
+    let adjBlockedHighVpCitySpots = 0;
+    let adjCityBlockedByMine = 0;
+
+    for (const neighbor of n1) {
       const tile = neighbor.tile?.tileType;
       const isMine = neighbor.player === player;
       const isOpp = neighbor.player !== undefined && !isMine;
@@ -187,8 +349,64 @@ export function describeSpaces(
       } else if (isOpp) {
         adjacent.opponents++;
       }
+
+      const neighborAdj = board.getAdjacentSpaces(neighbor);
+      for (const hop2 of neighborAdj) {
+        if (hop2.id !== space.id && !n1Ids.has(hop2.id)) {
+          n2.set(hop2.id, hop2);
+        }
+      }
+
+      if (board.canPlaceTile(neighbor)) {
+        let hasCity = false;
+        let hasMyCity = false;
+        let adjGreeneries = 0;
+        for (const hop2 of neighborAdj) {
+          if (Board.isCitySpace(hop2)) {
+            hasCity = true;
+            if (hop2.player === player) {
+              hasMyCity = true;
+            }
+          } else if (Board.isGreenerySpace(hop2)) {
+            adjGreeneries++;
+          }
+        }
+        if (!hasCity) {
+          adjLegalCitySpots++;
+          if (adjGreeneries >= 2) {
+            adjBlockedHighVpCitySpots++;
+          }
+        } else if (hasMyCity) {
+          adjCityBlockedByMine++;
+        }
+      }
     }
-    result[id] = {type: space.spaceType, bonus: space.bonus.map((b) => SpaceBonus[b]), x: space.x, y: space.y, adjacent};
+
+    let twoHopMyCity = 0;
+    let twoHopOppCity = 0;
+    let twoHopGreenery = 0;
+    for (const hop2 of n2.values()) {
+      if (Board.isCitySpace(hop2)) {
+        if (hop2.player === player) {
+          twoHopMyCity++;
+        } else if (hop2.player !== undefined) {
+          twoHopOppCity++;
+        }
+      } else if (Board.isGreenerySpace(hop2)) {
+        twoHopGreenery++;
+      }
+    }
+
+    const twoHop: SpaceTwoHop = {
+      isLegalCity: isLegalCitySpot(board, space) ? 1 : 0,
+      adjLegalCitySpots,
+      adjBlockedHighVpCitySpots,
+      adjCityBlockedByMine,
+      twoHopMyCity,
+      twoHopOppCity,
+      twoHopGreenery,
+    };
+    result[id] = {type: space.spaceType, bonus: space.bonus.map((b) => SpaceBonus[b]), x: space.x, y: space.y, adjacent, twoHop};
   }
   return result;
 }
@@ -307,6 +525,7 @@ export function observe(game: IGame, player: IPlayer): Observation {
       x: space.x,
       y: space.y,
     }]),
+    mapSummary: computeMapSummary(game, player),
     milestones: game.milestones.map((milestone) => ({
       name: milestone.name,
       claimedBy: game.claimedMilestones.find((c) => c.milestone === milestone)?.player.color,
