@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as zlib from 'zlib';
 import {Writable} from 'stream';
 import {parseArgs} from 'util';
-import {BoardName} from '@/common/boards/BoardName';
+import {BoardName, normalizeBoardName} from '@/common/boards/BoardName';
 import {GameOptions} from '@/server/game/GameOptions';
 import {installHarnessEnvironment} from './Environment';
 import {ExpansionMix} from './ExpansionMix';
@@ -36,7 +36,7 @@ The summary always goes to stderr.`;
 
 function boardsFrom(list: string): Array<BoardName> {
   return list.split(',').map((s) => s.trim()).filter((s) => s !== '').map((name) => {
-    const board = Object.values(BoardName).find((b) => b === name);
+    const board = Object.values(BoardName).find((b) => b === normalizeBoardName(name));
     if (board === undefined) {
       throw new Error(`Unknown board ${name}. Known: ${Object.values(BoardName).join(', ')}`);
     }

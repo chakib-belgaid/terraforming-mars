@@ -1,4 +1,5 @@
 import * as zlib from 'zlib';
+import {BoardName, normalizeBoardName} from '@/common/boards/BoardName';
 import {ColonyObservation, Observation, PublicPlayer, SpaceFacts, TurmoilObservation, TurmoilPartyObservation} from '@/server/harness/Observation';
 import {ChoiceView} from '@/server/harness/Policy';
 import {CardTable} from './CardTable';
@@ -26,9 +27,10 @@ const TAGS = [
 ];
 const UNITS = ['megacredits', 'steel', 'titanium', 'plants', 'energy', 'heat'] as const;
 const EXPANSIONS = ['corpera', 'prelude', 'prelude2', 'venus', 'colonies', 'turmoil', 'promo', 'draft'];
+// In the order the models were trained with; boards not listed share the "other" slot.
 const BOARDS = [
-  'tharsis', 'hellas', 'elysium', 'arabia terra', 'vastitas borealis', 'amazonis planitia',
-  't. cimmeria', 'utopia planitia',
+  BoardName.THARSIS, BoardName.HELLAS, BoardName.ELYSIUM, BoardName.ARABIA_TERRA, BoardName.VASTITAS_BOREALIS_FAN,
+  BoardName.AMAZONIS_PLANITIA, BoardName.TERRA_CIMMERIA_FAN, BoardName.UTOPIA_PLANITIA,
 ];
 const PHASES = [
   'initial_drafting', 'preludes', 'ceos', 'research', 'drafting', 'action', 'production',
@@ -585,7 +587,7 @@ export function encodeState(
     totalStepsLeft / 55,
     progressFrac,
     estGensLeft / 15,
-    ...oneHotWithOther(obs.boardName, BOARDS),
+    ...oneHotWithOther(obs.boardName === undefined ? undefined : normalizeBoardName(obs.boardName), BOARDS),
     // v4 appended open-map opportunity summary and endgame pace / hand-vs-budget features.
     ...mapSummaryVec,
     estGensLeftP / 15,

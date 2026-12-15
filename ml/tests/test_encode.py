@@ -298,3 +298,24 @@ def test_v4_map_summary_two_hop_and_endgame_hand_features():
     np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 4], 2 / 6)
     np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 5], 1 / 6)
     np.testing.assert_allclose(num[0, _SPACE_TWO_HOP + 6], 4 / 12)
+
+
+def test_renamed_boards_keep_their_trained_slots() -> None:
+    encoder = StateEncoder(TABLE)
+
+    def globals_on(board: str) -> np.ndarray:
+        return encoder.encode({**OBSERVATION, "boardName": board})["globals"]
+
+    trained = (
+        ("tharsis", "Tharsis"), ("hellas", "Hellas"), ("elysium", "Elysium"), ("arabia terra", "Arabia Terra"),
+        ("vastitas borealis", "Vastitas Borealis Fan"), ("amazonis planitia", "Amazonis Planitia"),
+        ("t. cimmeria", "Terra Cimmeria Fan"), ("utopia planitia", "Utopia Planitia"),
+    )
+    other = globals_on("Hollandia")
+    first = int(np.flatnonzero(globals_on("Tharsis") != other)[0])
+    for slot, (former, current) in enumerate(trained):
+        for name in (former, current):
+            np.testing.assert_array_equal(globals_on(name)[first:first + 9], np.eye(9)[slot], err_msg=name)
+    for name in ("vastitas borealis nova", "Vastitas Borealis", "terra cimmeria nova", "Terra Cimmeria",
+                 "amazonis p.", "Amazonis Planitia Fan"):
+        np.testing.assert_array_equal(globals_on(name), other, err_msg=name)

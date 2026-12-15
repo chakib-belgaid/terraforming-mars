@@ -146,12 +146,32 @@ describe('Encoder', () => {
     expect(Array.from(inputs.choice_mask.data)).deep.eq([1, 1]);
   });
 
-  it('matches Terra Cimmeria BoardName in its dedicated board slot rather than other', () => {
-    const state = encodeState(TABLE, {...OBSERVATION, boardName: BoardName.TERRA_CIMMERIA});
-    const boardOneHot = Array.from(state.globals.data.slice(BOARD_OFFSET, BOARD_OFFSET + 9));
-    expect(boardOneHot[6]).eq(1);
-    expect(boardOneHot[8]).eq(0);
-  });
+  // The slots are inputs of trained models, so a board keeps its slot when it is renamed.
+  const OTHER_BOARD = 8;
+  const boardSlots: ReadonlyArray<{board: BoardName, formerly: string, slot: number}> = [
+    {board: BoardName.THARSIS, formerly: 'tharsis', slot: 0},
+    {board: BoardName.HELLAS, formerly: 'hellas', slot: 1},
+    {board: BoardName.ELYSIUM, formerly: 'elysium', slot: 2},
+    {board: BoardName.ARABIA_TERRA, formerly: 'arabia terra', slot: 3},
+    {board: BoardName.VASTITAS_BOREALIS_FAN, formerly: 'vastitas borealis', slot: 4},
+    {board: BoardName.AMAZONIS_PLANITIA, formerly: 'amazonis planitia', slot: 5},
+    {board: BoardName.TERRA_CIMMERIA_FAN, formerly: 't. cimmeria', slot: 6},
+    {board: BoardName.UTOPIA_PLANITIA, formerly: 'utopia planitia', slot: 7},
+    {board: BoardName.VASTITAS_BOREALIS, formerly: 'vastitas borealis nova', slot: OTHER_BOARD},
+    {board: BoardName.TERRA_CIMMERIA, formerly: 'terra cimmeria nova', slot: OTHER_BOARD},
+    {board: BoardName.AMAZONIS_PLANITIA_FAN, formerly: 'amazonis p.', slot: OTHER_BOARD},
+    {board: BoardName.HOLLANDIA, formerly: 'Hollandia', slot: OTHER_BOARD},
+  ];
+  for (const {board, formerly, slot} of boardSlots) {
+    it(`encodes ${board} in board slot ${slot} under its current and former names`, () => {
+      for (const boardName of [board, formerly]) {
+        const state = encodeState(TABLE, {...OBSERVATION, boardName});
+        const boardOneHot = Array.from(state.globals.data.slice(BOARD_OFFSET, BOARD_OFFSET + OTHER_BOARD + 1));
+        expect(boardOneHot.indexOf(1)).eq(slot);
+        expect(boardOneHot.filter((x) => x !== 0)).deep.eq([1]);
+      }
+    });
+  }
 
   it('encodes v4 award tie fix, 2p/3p margins, categories, and opponent catch-up projection', () => {
     const me: PublicPlayer = {
