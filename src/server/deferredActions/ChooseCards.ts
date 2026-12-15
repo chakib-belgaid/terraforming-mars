@@ -41,10 +41,11 @@ export class ChooseCards extends DeferredAction {
     let max = options.keepMax || cards.length;
     let msg: string | Message = message('Select ${0} card(s) to keep', (b) => b.number(max));
     if (options.paying) {
-      const spendableMegacredits = this.player.spendableMegacredits();
-      // Negative TR can leave a player with negative M€, which must not make the selection unanswerable.
-      const affordableCards = Math.max(Math.floor(spendableMegacredits / this.player.cardCost), 0);
-      max = Math.min(max, affordableCards);
+      if (player.cardCost > 0) {
+        // Negative TR can leave a player with negative M€, which must not make the selection unanswerable.
+        const affordableCards = Math.max(Math.floor(player.spendableMegacredits() / player.cardCost), 0);
+        max = Math.min(max, affordableCards);
+      }
       if (max === 0) {
         msg = 'You cannot afford any cards';
       } else if (max < this.cards.length) {

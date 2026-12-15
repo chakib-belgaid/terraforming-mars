@@ -31,10 +31,28 @@ KIND_BUCKETS = 512
 NAME_BUCKETS = 256
 
 EXPANSIONS = ("corpera", "prelude", "prelude2", "venus", "colonies", "turmoil", "promo", "draft")
+# In the order the models were trained with; boards not listed share the "other" slot.
 BOARDS = (
-    "tharsis", "hellas", "elysium", "arabia terra", "vastitas borealis", "amazonis planitia",
-    "t. cimmeria", "utopia planitia",
+    "Tharsis", "Hellas", "Elysium", "Arabia Terra", "Vastitas Borealis Fan", "Amazonis Planitia",
+    "Terra Cimmeria Fan", "Utopia Planitia",
 )
+# Former names in games recorded before the boards were renamed, as in BOARD_RENAMES of
+# src/common/boards/BoardName.ts. Case matters: "vastitas borealis" is now the Fan board.
+BOARD_RENAMES = {
+    "vastitas borealis novus": "Vastitas Borealis",
+    "terra cimmeria novus": "Terra Cimmeria",
+    "vastitas borealis nova": "Vastitas Borealis",
+    "terra cimmeria nova": "Terra Cimmeria",
+    "vastitas borealis": "Vastitas Borealis Fan",
+    "amazonis p.": "Amazonis Planitia Fan",
+    "t. cimmeria": "Terra Cimmeria Fan",
+    "tharsis": "Tharsis",
+    "hellas": "Hellas",
+    "elysium": "Elysium",
+    "utopia planitia": "Utopia Planitia",
+    "amazonis planitia": "Amazonis Planitia",
+    "arabia terra": "Arabia Terra",
+}
 PHASES = (
     "initial_drafting", "preludes", "ceos", "research", "drafting", "action", "production",
     "solar", "intergeneration", "end",
@@ -409,7 +427,7 @@ class StateEncoder:
             total_steps_left / 55,
             progress_frac,
             est_gens_left / 15,
-            *_one_hot_with_other(obs.get("boardName"), BOARDS),
+            *_one_hot_with_other(BOARD_RENAMES.get(obs.get("boardName"), obs.get("boardName")), BOARDS),
             # v4 appended open-map opportunity summary and endgame pace / hand-vs-budget features.
             *map_summary_vec,
             est_gens_left_p / 15.0,

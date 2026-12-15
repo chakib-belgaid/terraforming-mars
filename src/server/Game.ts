@@ -44,7 +44,7 @@ import {AutomaGameSetup} from './automa/AutomaGameSetup';
 import {RandomMAOptionType} from '../common/ma/RandomMAOptionType';
 import {AresHandler} from './ares/AresHandler';
 import {AresData} from '../common/ares/AresData';
-import {GameSetup, normalizeBoardName} from './GameSetup';
+import {GameSetup} from './GameSetup';
 import {GameCards} from './GameCards';
 import {GlobalParameter} from '../common/GlobalParameter';
 import {AresSetup} from './ares/AresSetup';
@@ -87,7 +87,7 @@ import {maybeRenamedAward} from '../common/ma/AwardName';
 import {AresHazards} from './ares/AresHazards';
 import {hazardSeverity} from '../common/AresTileType';
 import {IStandardProjectCard} from './cards/IStandardProjectCard';
-import {BoardName} from '../common/boards/BoardName';
+import {BoardName, normalizeBoardName} from '../common/boards/BoardName';
 import {SpaceType} from '../common/boards/SpaceType';
 import {ICard} from './cards/ICard';
 import {generateGameName} from './GameName';
@@ -1383,6 +1383,11 @@ export class Game implements IGame, Logger {
         player.withinDeflectionZone = inside.length > 0 && outside.length === 0;
       }
     } else {
+      // This still applies during the solar phase, but only rewards the
+      // bonus for tile owners.
+      AresHandler.ifAres(this, () => {
+        AresHandler.earnAdjacencyBonuses(player, space);
+      });
       space.player = undefined;
     }
 
@@ -1695,22 +1700,18 @@ export class Game implements IGame, Logger {
     this.gameAge++;
   }
 
-  public discardForCost(cardCount: 1 | 2, toPlace: TileType) {
-    // This method uses drawOrThrow, which means if there are really no more cards, it breaks the game.
+  public discardForCost(cardCount: number, toPlace?: TileType) {
+    // This method uses drawNOrThrow, which means if there are really no more cards, it breaks the game.
     // I predict it will be an exceedingly rare problem.
-    if (cardCount === 1) {
-      const card = this.projectDeck.drawOrThrow(this);
-      this.projectDeck.discard(card);
-      this.log('Drew and discarded ${0} to place a ${1}', (b) => b.card(card, {cost: true}).tileType(toPlace));
-      return card.cost;
+    const cards = this.projectDeck.drawNOrThrow(this, cardCount);
+    this.projectDeck.discard(...cards);
+    const cost = sum(cards.map((card) => card.cost));
+    if (toPlace !== undefined) {
+      this.log('Drew and discarded ${0} to place a ${1}', (b) => b.cards(cards, {cost: true}).tileType(toPlace));
     } else {
-      const card1 = this.projectDeck.drawOrThrow(this);
-      this.projectDeck.discard(card1);
-      const card2 = this.projectDeck.drawOrThrow(this);
-      this.projectDeck.discard(card2);
-      this.log('Drew and discarded ${0} and ${1} to place a ${2}', (b) => b.card(card1, {cost: true}).card(card2, {cost: true}).tileType(toPlace));
-      return card1.cost + card2.cost;
+      this.log('Drew and discarded ${0}', (b) => b.cards(cards, {cost: true}));
     }
+    return cost;
   }
 
   public expectedPurgeTimeMs(): number {
